@@ -4,103 +4,47 @@ import { normalizeLimitValue } from "../utils/limits";
 const NUMERIC_LITERAL_PATTERN = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function parseGraphQLQuery(query: string): QueryOptions {
-  // Remove outer braces and whitespace
-  let normalizedQuery = query.trim();
-  if (normalizedQuery.startsWith("{") && normalizedQuery.endsWith("}")) {
-    normalizedQuery = normalizedQuery.slice(1, -1).trim();
-  }
+  const trimmed = query.trim();
+  const body = trimmed.startsWith("{") && trimmed.endsWith("}") ? trimmed.slice(1, -1) : trimmed;
+  const match = body.match(/logs\s*\((.*?)\)\s*\{(.*?)\}/s);
+  if (!match) throw new Error("Invalid query format. Expected: { logs(...) { ... } }");
 
-  // Match the logs query pattern
-  const logsMatch = normalizedQuery.match(/logs\s*\((.*?)\)\s*\{(.*?)\}/s);
-  if (!logsMatch) {
-    throw new Error("Invalid query format. Expected: { logs(...) { ... } }");
-  }
-
-  const [, argsStr = "", fieldsStr = ""] = logsMatch;
-
-  // Parse arguments
+  const [, argumentsText, selection] = match;
+  const args = parsePairs(argumentsText, true);
   const options: QueryOptions = {};
-
-  if (argsStr) {
-    // Parse arguments like: limit: 100, level: 'error', where: { ... }
-    const args = parseArguments(argsStr);
-
-    if (typeof args.limit === "number") {
-      options.limit = args.limit;
-    }
-
-    if (typeof args.level === "string") {
-      options.level = args.level;
-    }
-
-    if (typeof args.subsystem === "string") {
-      options.subsystem = args.subsystem;
-    }
-
-    if (typeof args.since === "string") {
-      options.since = args.since;
-    }
-
-    if (typeof args.until === "string") {
-      options.until = args.until;
-    }
-
-    if (args.between && Array.isArray(args.between) && args.between.length === 2) {
-      const [since, until] = args.between;
-      if (typeof since === "string" && typeof until === "string") {
-        options.since = since;
-        options.until = until;
-      }
-    }
-
-    if (typeof args.search === "string") {
-      options.search = args.search;
-    }
-
-    if (isRecord(args.where)) {
-      options.where = args.where;
-    }
-
-    if (typeof args.source === "string") {
-      options.source = args.source;
+  if (typeof args.limit === "number") options.limit = args.limit;
+  for (const key of ["level", "subsystem", "since", "until", "search", "source"] as const) {
+    if (typeof args[key] === "string") options[key] = args[key];
+  }
+  if (Array.isArray(args.between) && args.between.length === 2) {
+    const [since, until] = args.between;
+    if (typeof since === "string" && typeof until === "string") {
+      options.since = since;
+      options.until = until;
     }
   }
+  if (isRecord(args.where)) options.where = args.where;
 
-  // Parse fields
-  if (fieldsStr) {
-    const fields = fieldsStr
-      .split(",")
-      .map((f) => f.trim())
-      .filter((f) => f.length > 0);
-    if (fields.length > 0 && fields[0] !== "*") {
-      options.fields = fields;
-    }
-  }
-
+  const fields = selection
+    .split(",")
+    .map((field) => field.trim())
+    .filter(Boolean);
+  if (fields.length && fields[0] !== "*") options.fields = fields;
   return options;
 }
 
-function parseArguments(argsStr: string): Record<string, unknown> {
+function parsePairs(input: string, topLevel = false): Record<string, unknown> {
   const result: Record<string, unknown> = {};
-  for (const argument of splitTopLevel(argsStr, ",")) {
-    const [key, value] = splitTopLevel(argument, ":", 2).map((part) => part.trim());
-    if (key && value) {
-      result[key] = parseArgumentValue(key, value);
-    }
+  for (const pair of splitTopLevel(input, ",")) {
+    const [key, value] = splitTopLevel(pair, ":", 2).map((part) => part.trim());
+    if (!key || !value) continue;
+    // A nested field named limit is data, not a SQL row count.
+    result[key] =
+      topLevel && key === "limit"
+        ? normalizeLimitValue(parseQuotedString(value) ?? value)
+        : parseValue(value);
   }
   return result;
-}
-
-function parseArgumentValue(key: string, value: string): unknown {
-  if (key === "limit") {
-    return parseLimitValue(value);
-  }
-
-  return parseValue(value);
-}
-
-function parseLimitValue(value: string): number | undefined {
-  return normalizeLimitValue(parseQuotedString(value) ?? value);
 }
 
 function splitTopLevel(input: string, separator: string, maxParts = Infinity): string[] {
@@ -139,60 +83,14 @@ function splitTopLevel(input: string, separator: string, maxParts = Infinity): s
 }
 
 function parseValue(value: string): unknown {
-  // Remove quotes from strings
-  const quotedString = parseQuotedString(value);
-  if (quotedString !== undefined) {
-    return quotedString;
-  }
-
-  // Parse numbers (integers, negatives, decimals, exponents)
-  if (NUMERIC_LITERAL_PATTERN.test(value)) {
-    return Number(value);
-  }
-
-  // Parse booleans
-  if (value === "true") {
-    return true;
-  }
-  if (value === "false") {
-    return false;
-  }
-
-  // Parse objects
-  if (value.startsWith("{") && value.endsWith("}")) {
-    try {
-      // Simple object parser
-      const objStr = value.slice(1, -1);
-      const obj: Record<string, unknown> = {};
-      const pairs = splitTopLevel(objStr, ",");
-
-      for (const pair of pairs) {
-        const keyValue = splitTopLevel(pair, ":", 2).map((part) => part.trim());
-        if (keyValue.length !== 2) {
-          continue;
-        }
-        const [key, val] = keyValue;
-        if (key && val) {
-          obj[key] = parseValue(val);
-        }
-      }
-
-      return obj;
-    } catch {
-      return value;
-    }
-  }
-
-  // Parse arrays
+  const quoted = parseQuotedString(value);
+  if (quoted !== undefined) return quoted;
+  if (NUMERIC_LITERAL_PATTERN.test(value)) return Number(value);
+  if (value === "true" || value === "false") return value === "true";
+  if (value.startsWith("{") && value.endsWith("}")) return parsePairs(value.slice(1, -1));
   if (value.startsWith("[") && value.endsWith("]")) {
-    try {
-      const arrStr = value.slice(1, -1);
-      return splitTopLevel(arrStr, ",").map((s) => parseValue(s.trim()));
-    } catch {
-      return value;
-    }
+    return splitTopLevel(value.slice(1, -1), ",").map((item) => parseValue(item.trim()));
   }
-
   return value;
 }
 

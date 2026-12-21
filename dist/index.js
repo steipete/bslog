@@ -5187,76 +5187,43 @@ function maskSql(statement) {
 // src/parser/graphql.ts
 var NUMERIC_LITERAL_PATTERN = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 function parseGraphQLQuery(query) {
-  let normalizedQuery = query.trim();
-  if (normalizedQuery.startsWith("{") && normalizedQuery.endsWith("}")) {
-    normalizedQuery = normalizedQuery.slice(1, -1).trim();
-  }
-  const logsMatch = normalizedQuery.match(/logs\s*\((.*?)\)\s*\{(.*?)\}/s);
-  if (!logsMatch) {
+  const trimmed = query.trim();
+  const body = trimmed.startsWith("{") && trimmed.endsWith("}") ? trimmed.slice(1, -1) : trimmed;
+  const match = body.match(/logs\s*\((.*?)\)\s*\{(.*?)\}/s);
+  if (!match)
     throw new Error("Invalid query format. Expected: { logs(...) { ... } }");
-  }
-  const [, argsStr = "", fieldsStr = ""] = logsMatch;
+  const [, argumentsText, selection] = match;
+  const args = parsePairs(argumentsText, true);
   const options = {};
-  if (argsStr) {
-    const args = parseArguments(argsStr);
-    if (typeof args.limit === "number") {
-      options.limit = args.limit;
-    }
-    if (typeof args.level === "string") {
-      options.level = args.level;
-    }
-    if (typeof args.subsystem === "string") {
-      options.subsystem = args.subsystem;
-    }
-    if (typeof args.since === "string") {
-      options.since = args.since;
-    }
-    if (typeof args.until === "string") {
-      options.until = args.until;
-    }
-    if (args.between && Array.isArray(args.between) && args.between.length === 2) {
-      const [since, until] = args.between;
-      if (typeof since === "string" && typeof until === "string") {
-        options.since = since;
-        options.until = until;
-      }
-    }
-    if (typeof args.search === "string") {
-      options.search = args.search;
-    }
-    if (isRecord(args.where)) {
-      options.where = args.where;
-    }
-    if (typeof args.source === "string") {
-      options.source = args.source;
+  if (typeof args.limit === "number")
+    options.limit = args.limit;
+  for (const key of ["level", "subsystem", "since", "until", "search", "source"]) {
+    if (typeof args[key] === "string")
+      options[key] = args[key];
+  }
+  if (Array.isArray(args.between) && args.between.length === 2) {
+    const [since, until] = args.between;
+    if (typeof since === "string" && typeof until === "string") {
+      options.since = since;
+      options.until = until;
     }
   }
-  if (fieldsStr) {
-    const fields = fieldsStr.split(",").map((f) => f.trim()).filter((f) => f.length > 0);
-    if (fields.length > 0 && fields[0] !== "*") {
-      options.fields = fields;
-    }
-  }
+  if (isRecord(args.where))
+    options.where = args.where;
+  const fields = selection.split(",").map((field) => field.trim()).filter(Boolean);
+  if (fields.length && fields[0] !== "*")
+    options.fields = fields;
   return options;
 }
-function parseArguments(argsStr) {
+function parsePairs(input, topLevel = false) {
   const result = {};
-  for (const argument of splitTopLevel(argsStr, ",")) {
-    const [key, value] = splitTopLevel(argument, ":", 2).map((part) => part.trim());
-    if (key && value) {
-      result[key] = parseArgumentValue(key, value);
-    }
+  for (const pair of splitTopLevel(input, ",")) {
+    const [key, value] = splitTopLevel(pair, ":", 2).map((part) => part.trim());
+    if (!key || !value)
+      continue;
+    result[key] = topLevel && key === "limit" ? normalizeLimitValue(parseQuotedString(value) ?? value) : parseValue(value);
   }
   return result;
-}
-function parseArgumentValue(key, value) {
-  if (key === "limit") {
-    return parseLimitValue(value);
-  }
-  return parseValue(value);
-}
-function parseLimitValue(value) {
-  return normalizeLimitValue(parseQuotedString(value) ?? value);
 }
 function splitTopLevel(input, separator, maxParts = Infinity) {
   const parts = [];
@@ -5293,46 +5260,17 @@ function splitTopLevel(input, separator, maxParts = Infinity) {
   return parts;
 }
 function parseValue(value) {
-  const quotedString = parseQuotedString(value);
-  if (quotedString !== undefined) {
-    return quotedString;
-  }
-  if (NUMERIC_LITERAL_PATTERN.test(value)) {
+  const quoted = parseQuotedString(value);
+  if (quoted !== undefined)
+    return quoted;
+  if (NUMERIC_LITERAL_PATTERN.test(value))
     return Number(value);
-  }
-  if (value === "true") {
-    return true;
-  }
-  if (value === "false") {
-    return false;
-  }
-  if (value.startsWith("{") && value.endsWith("}")) {
-    try {
-      const objStr = value.slice(1, -1);
-      const obj = {};
-      const pairs = splitTopLevel(objStr, ",");
-      for (const pair of pairs) {
-        const keyValue = splitTopLevel(pair, ":", 2).map((part) => part.trim());
-        if (keyValue.length !== 2) {
-          continue;
-        }
-        const [key, val] = keyValue;
-        if (key && val) {
-          obj[key] = parseValue(val);
-        }
-      }
-      return obj;
-    } catch {
-      return value;
-    }
-  }
+  if (value === "true" || value === "false")
+    return value === "true";
+  if (value.startsWith("{") && value.endsWith("}"))
+    return parsePairs(value.slice(1, -1));
   if (value.startsWith("[") && value.endsWith("]")) {
-    try {
-      const arrStr = value.slice(1, -1);
-      return splitTopLevel(arrStr, ",").map((s) => parseValue(s.trim()));
-    } catch {
-      return value;
-    }
+    return splitTopLevel(value.slice(1, -1), ",").map((item) => parseValue(item.trim()));
   }
   return value;
 }
@@ -5350,252 +5288,119 @@ function isRecord(value) {
 var import_cli_table3 = __toESM(require_table(), 1);
 function formatOutput(data, format = "json") {
   switch (format) {
-    case "json":
-      return JSON.stringify(data, null, 2);
     case "pretty":
-      return formatPretty(data);
+      return data.map(formatPretty).join(`
+`);
     case "table":
-      return formatTable(data);
     case "csv":
-      return formatCSV(data);
+      return formatColumns(data, format);
     default:
       return JSON.stringify(data, null, 2);
   }
 }
-function formatPretty(data) {
-  const output = [];
+function formatColumns(data, format) {
+  if (!data.length)
+    return format === "csv" ? "" : "No results found";
+  const columns = new Set;
   for (const entry of data) {
-    const timestampValue = typeof entry.dt === "string" ? entry.dt : "No timestamp";
-    const timestamp = source_default2.gray(timestampValue);
-    let level = typeof entry.level === "string" ? entry.level : extractLevel(entry);
-    if (level) {
-      switch (level.toLowerCase()) {
-        case "error":
-        case "fatal":
-          level = source_default2.red(level.toUpperCase());
-          break;
-        case "warn":
-        case "warning":
-          level = source_default2.yellow(level.toUpperCase());
-          break;
-        case "info":
-          level = source_default2.blue(level.toUpperCase());
-          break;
-        case "debug":
-          level = source_default2.gray(level.toUpperCase());
-          break;
-        default:
-          level = source_default2.white(level.toUpperCase());
-      }
-    } else {
-      level = source_default2.gray("LOG");
-    }
-    const message = extractMessage(entry);
-    const subsystem = typeof entry.subsystem === "string" && entry.subsystem.length > 0 ? entry.subsystem : extractSubsystem(entry);
-    let line = `[${timestamp}] ${level}`;
-    if (subsystem) {
-      line += ` ${source_default2.cyan(`[${subsystem}]`)}`;
-    }
-    line += ` ${message}`;
-    output.push(line);
-    const extraFields = getExtraFields(entry);
-    if (Object.keys(extraFields).length > 0) {
-      const extras = Object.entries(extraFields).map(([key, value]) => `  ${source_default2.gray(key)}: ${formatValue(value)}`).join(`
+    for (const key of Object.keys(entry))
+      columns.add(key);
+  }
+  const headers = [...columns];
+  const cells = (entry) => headers.map((key) => {
+    const value = entry[key];
+    if (value == null)
+      return "";
+    return typeof value === "object" ? JSON.stringify(value) : String(value);
+  });
+  if (format === "csv") {
+    const lines = [headers.map(escapeCSV).join(",")];
+    for (const entry of data)
+      lines.push(cells(entry).map(escapeCSV).join(","));
+    return lines.join(`
 `);
-      output.push(extras);
-    }
   }
-  return output.join(`
-`);
-}
-function formatTable(data) {
-  if (data.length === 0) {
-    return "No results found";
-  }
-  const allKeys = new Set;
-  for (const entry of data) {
-    for (const key of Object.keys(entry)) {
-      allKeys.add(key);
-    }
-  }
-  const headers = Array.from(allKeys);
+  const widths = new Map([
+    ["dt", 20],
+    ["raw", 50],
+    ["message", 40]
+  ]);
   const table = new import_cli_table3.default({
     head: headers,
     wordWrap: true,
-    colWidths: headers.map((h) => {
-      if (h === "dt") {
-        return 20;
-      }
-      if (h === "raw") {
-        return 50;
-      }
-      if (h === "message") {
-        return 40;
-      }
-      return null;
-    })
+    colWidths: headers.map((key) => widths.get(key) ?? null)
   });
-  for (const entry of data) {
-    const row = headers.map((header) => {
-      const value = entry[header];
-      if (value === undefined || value === null) {
-        return "";
-      }
-      if (typeof value === "object") {
-        return JSON.stringify(value);
-      }
-      return String(value);
-    });
-    table.push(row);
-  }
+  for (const entry of data)
+    table.push(cells(entry));
   return table.toString();
 }
-function formatCSV(data) {
-  if (data.length === 0) {
-    return "";
-  }
-  const allKeys = new Set;
-  for (const entry of data) {
-    for (const key of Object.keys(entry)) {
-      allKeys.add(key);
+function escapeCSV(value) {
+  return /[,"\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
+var mainFields = new Set(["dt", "raw", "level", "message", "subsystem", "time", "severity"]);
+function formatPretty(entry) {
+  const raw = parseRaw(entry.raw);
+  const timestamp = source_default2.gray(typeof entry.dt === "string" ? entry.dt : "No timestamp");
+  const level = typeof entry.level === "string" ? entry.level : extractLevel(raw, entry.raw);
+  const subsystem = text(entry.subsystem) ?? text(raw?.subsystem ?? raw?.service ?? raw?.component);
+  const message = text(entry.message) ?? (raw ? text(raw.message ?? raw.msg) ?? JSON.stringify(raw) : text(entry.raw) ?? JSON.stringify(entry));
+  const label = subsystem ? ` ${source_default2.cyan(`[${subsystem}]`)}` : "";
+  const lines = [`[${timestamp}] ${formatLevel(level)}${label} ${message}`];
+  const extras = {};
+  if (!raw && entry.raw !== undefined)
+    extras.raw = entry.raw;
+  for (const row of [raw, entry]) {
+    if (!row)
+      continue;
+    for (const [key, value] of Object.entries(row)) {
+      if (!mainFields.has(key))
+        extras[key] = value;
     }
   }
-  const headers = Array.from(allKeys);
-  const lines = [];
-  lines.push(headers.map((h) => escapeCSV(h)).join(","));
-  for (const entry of data) {
-    const row = headers.map((header) => {
-      const value = entry[header];
-      if (value === undefined || value === null) {
-        return "";
-      }
-      if (typeof value === "object") {
-        return escapeCSV(JSON.stringify(value));
-      }
-      return escapeCSV(String(value));
-    });
-    lines.push(row.join(","));
+  for (const [key, value] of Object.entries(extras)) {
+    const formatted = value && typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
+    lines.push(`  ${source_default2.gray(key)}: ${formatted}`);
   }
   return lines.join(`
 `);
 }
-function escapeCSV(value) {
-  if (value.includes(",") || value.includes('"') || value.includes(`
-`)) {
-    return `"${value.replace(/"/g, '""')}"`;
-  }
-  return value;
+function text(value) {
+  return typeof value === "string" && value.length ? value : undefined;
 }
-function extractLevel(entry) {
-  if (typeof entry.level === "string" && entry.level.length > 0) {
-    return entry.level;
-  }
-  const parsed = parseRaw(entry.raw);
-  if (parsed) {
-    const level = parsed.level;
-    if (typeof level === "string" && level.length > 0) {
-      return level;
-    }
-    const severity = parsed.severity;
-    if (typeof severity === "string" && severity.length > 0) {
-      return severity;
-    }
-    const vercel = parsed.vercel;
-    if (vercel && typeof vercel === "object") {
-      const vercelLevel = vercel.level;
-      if (typeof vercelLevel === "string" && vercelLevel.length > 0) {
-        return vercelLevel;
-      }
-    }
-    return null;
-  }
-  if (typeof entry.raw === "string") {
-    const match = entry.raw.match(/\b(ERROR|WARN|WARNING|INFO|DEBUG|FATAL)\b/i);
-    return match ? match[1] ?? null : null;
-  }
-  return null;
+function extractLevel(parsed, raw) {
+  if (!parsed)
+    return text(raw)?.match(/\b(ERROR|WARN|WARNING|INFO|DEBUG|FATAL)\b/i)?.[1];
+  const { vercel } = parsed;
+  return text(parsed.level) ?? text(parsed.severity) ?? (vercel && typeof vercel === "object" && "level" in vercel ? text(vercel.level) : undefined);
 }
-function extractMessage(entry) {
-  if (typeof entry.message === "string" && entry.message.length > 0) {
-    return entry.message;
+function formatLevel(level) {
+  if (!level)
+    return source_default2.gray("LOG");
+  const label = level.toUpperCase();
+  switch (level.toLowerCase()) {
+    case "error":
+    case "fatal":
+      return source_default2.red(label);
+    case "warn":
+    case "warning":
+      return source_default2.yellow(label);
+    case "info":
+      return source_default2.blue(label);
+    case "debug":
+      return source_default2.gray(label);
+    default:
+      return source_default2.white(label);
   }
-  const parsed = parseRaw(entry.raw);
-  if (parsed) {
-    const primary = parsed.message ?? parsed.msg;
-    if (typeof primary === "string" && primary.length > 0) {
-      return primary;
-    }
-    return JSON.stringify(parsed);
-  }
-  if (typeof entry.raw === "string" && entry.raw.length > 0) {
-    return entry.raw;
-  }
-  return JSON.stringify(entry);
-}
-function extractSubsystem(entry) {
-  if (typeof entry.subsystem === "string" && entry.subsystem.length > 0) {
-    return entry.subsystem;
-  }
-  const parsed = parseRaw(entry.raw);
-  if (parsed) {
-    const subsystem = parsed.subsystem ?? parsed.service ?? parsed.component;
-    if (typeof subsystem === "string" && subsystem.length > 0) {
-      return subsystem;
-    }
-  }
-  return null;
-}
-function getExtraFields(entry) {
-  const excludeKeys = new Set(["dt", "raw", "level", "message", "subsystem", "time", "severity"]);
-  const extras = {};
-  if (entry.raw !== undefined) {
-    const parsed = parseRaw(entry.raw);
-    if (parsed) {
-      for (const [key, value] of Object.entries(parsed)) {
-        if (!excludeKeys.has(key)) {
-          extras[key] = value;
-        }
-      }
-    } else {
-      extras.raw = entry.raw;
-    }
-  }
-  for (const [key, value] of Object.entries(entry)) {
-    if (!excludeKeys.has(key) && key !== "raw") {
-      extras[key] = value;
-    }
-  }
-  return extras;
-}
-function formatValue(value) {
-  if (value === null || value === undefined) {
-    return String(value);
-  }
-  if (typeof value === "object") {
-    try {
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return String(value);
-    }
-  }
-  return String(value);
 }
 function parseRaw(raw) {
   if (typeof raw === "string") {
     try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === "object") {
-        return parsed;
-      }
+      raw = JSON.parse(raw);
     } catch {
       return null;
     }
-    return null;
   }
-  if (raw && typeof raw === "object") {
-    return raw;
-  }
-  return null;
+  return raw && typeof raw === "object" ? raw : null;
 }
 
 // src/commands/query.ts

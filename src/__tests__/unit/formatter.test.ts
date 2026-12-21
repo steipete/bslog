@@ -19,6 +19,35 @@ describe("Formatter", () => {
   ];
 
   describe("formatOutput", () => {
+    it("prefers projected fields while retaining metadata from the raw row", () => {
+      const raw = JSON.stringify({
+        severity: "info",
+        msg: "fallback",
+        service: "worker",
+        id: 1,
+        retry: true,
+      });
+      const result = formatOutput([{ raw, id: 2, message: "projected" }], "pretty");
+      expect(result).toContain("INFO");
+      expect(result).toContain("[worker]");
+      expect(result).toContain("projected");
+      expect(result).toContain("msg: fallback");
+      expect(result).toContain("id: 2");
+      expect(result).toContain("retry: true");
+    });
+
+    it("keeps first-seen columns and empty cells in mixed rows", () => {
+      const data = [
+        { id: 0, active: false },
+        { details: { x: 1 }, active: null },
+      ];
+      expect(formatOutput(data, "csv")).toBe('id,active,details\n0,false,\n,,"{""x"":1}"');
+      const table = formatOutput(data, "table");
+      expect(table).toContain("false");
+      expect(table).toContain('{"x":1}');
+      expect(table).not.toContain("null");
+    });
+
     it("should format as JSON by default", () => {
       const result = formatOutput(sampleData);
       const parsed = JSON.parse(result);
