@@ -34,6 +34,13 @@ var __toESM = (mod, isNodeMode, target) => {
   return to;
 };
 var __commonJS = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
+var __commonJSRetry = (cb, mod) => () => {
+  try {
+    return mod || cb((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
+};
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
 
 // node_modules/cli-table3/src/debug.js
@@ -439,7 +446,7 @@ var require_utils = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/styles.js
-var require_styles = __commonJS(function(exports, module) {
+var require_styles = __commonJSRetry(function(exports, module) {
   var styles = {};
   module["exports"] = styles;
   var codes = {
@@ -503,7 +510,7 @@ var require_styles = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/system/has-flag.js
-var require_has_flag = __commonJS(function(exports, module) {
+var require_has_flag = __commonJSRetry(function(exports, module) {
   module.exports = function(flag, argv) {
     argv = argv || process.argv;
     var terminatorPos = argv.indexOf("--");
@@ -514,7 +521,7 @@ var require_has_flag = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/system/supports-colors.js
-var require_supports_colors = __commonJS(function(exports, module) {
+var require_supports_colors = __commonJSRetry(function(exports, module) {
   var os = __require("os");
   var hasFlag = require_has_flag();
   var env = process.env;
@@ -607,7 +614,7 @@ var require_supports_colors = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/custom/trap.js
-var require_trap = __commonJS(function(exports, module) {
+var require_trap = __commonJSRetry(function(exports, module) {
   module["exports"] = function runTheTrap(text, options) {
     var result = "";
     text = text || "Run the trap, drop the bass";
@@ -674,11 +681,11 @@ var require_trap = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/custom/zalgo.js
-var require_zalgo = __commonJS(function(exports, module) {
+var require_zalgo = __commonJSRetry(function(exports, module) {
   module["exports"] = function zalgo(text, options) {
     text = text || "   he is here   ";
     var soul = {
-      up: [
+      "up": [
         "̍",
         "̎",
         "̄",
@@ -730,7 +737,7 @@ var require_zalgo = __commonJS(function(exports, module) {
         "͆",
         "̚"
       ],
-      down: [
+      "down": [
         "̖",
         "̗",
         "̘",
@@ -772,7 +779,7 @@ var require_zalgo = __commonJS(function(exports, module) {
         "͚",
         "̣"
       ],
-      mid: [
+      "mid": [
         "̕",
         "̛",
         "̀",
@@ -824,7 +831,7 @@ var require_zalgo = __commonJS(function(exports, module) {
           continue;
         }
         result = result + text[l];
-        counts = { up: 0, down: 0, mid: 0 };
+        counts = { "up": 0, "down": 0, "mid": 0 };
         switch (options.size) {
           case "mini":
             counts.up = randomNumber(8);
@@ -859,7 +866,7 @@ var require_zalgo = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/maps/america.js
-var require_america = __commonJS(function(exports, module) {
+var require_america = __commonJSRetry(function(exports, module) {
   module["exports"] = function(colors) {
     return function(letter, i, exploded) {
       if (letter === " ")
@@ -877,7 +884,7 @@ var require_america = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/maps/zebra.js
-var require_zebra = __commonJS(function(exports, module) {
+var require_zebra = __commonJSRetry(function(exports, module) {
   module["exports"] = function(colors) {
     return function(letter, i, exploded) {
       return i % 2 === 0 ? letter : colors.inverse(letter);
@@ -886,7 +893,7 @@ var require_zebra = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/maps/rainbow.js
-var require_rainbow = __commonJS(function(exports, module) {
+var require_rainbow = __commonJSRetry(function(exports, module) {
   module["exports"] = function(colors) {
     var rainbowColors = ["red", "yellow", "green", "blue", "magenta"];
     return function(letter, i, exploded) {
@@ -900,7 +907,7 @@ var require_rainbow = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/maps/random.js
-var require_random = __commonJS(function(exports, module) {
+var require_random = __commonJSRetry(function(exports, module) {
   module["exports"] = function(colors) {
     var available = [
       "underline",
@@ -928,7 +935,7 @@ var require_random = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/lib/colors.js
-var require_colors = __commonJS(function(exports, module) {
+var require_colors = __commonJSRetry(function(exports, module) {
   var colors = {};
   module["exports"] = colors;
   colors.themes = {};
@@ -1070,7 +1077,7 @@ var require_colors = __commonJS(function(exports, module) {
 });
 
 // node_modules/@colors/colors/safe.js
-var require_safe = __commonJS(function(exports, module) {
+var require_safe = __commonJSRetry(function(exports, module) {
   var colors = require_colors();
   module["exports"] = colors;
 });
@@ -2044,10 +2051,10 @@ function _supportsColor(haveStream, { streamIsTTY, sniffFlags = true } = {}) {
     return 1;
   }
   if ("CI" in env) {
-    if (["GITHUB_ACTIONS", "GITEA_ACTIONS", "CIRCLECI"].some((key) => (key in env))) {
+    if (["GITHUB_ACTIONS", "GITEA_ACTIONS", "CIRCLECI"].some((key) => key in env)) {
       return 3;
     }
-    if (["TRAVIS", "APPVEYOR", "GITLAB_CI", "BUILDKITE", "DRONE"].some((sign) => (sign in env)) || env.CI_NAME === "codeship") {
+    if (["TRAVIS", "APPVEYOR", "GITLAB_CI", "BUILDKITE", "DRONE"].some((sign) => sign in env) || env.CI_NAME === "codeship") {
       return 1;
     }
     return min;
@@ -2104,11 +2111,11 @@ var supports_color_default = supportsColor;
 
 // node_modules/chalk/source/index.js
 var { stdout: stdoutColor, stderr: stderrColor } = supports_color_default;
-var GENERATOR = Symbol("GENERATOR");
-var STYLER = Symbol("STYLER");
-var IS_EMPTY = Symbol("IS_EMPTY");
-var LEVEL = Symbol("LEVEL");
-var styles2 = Object.create(null);
+var GENERATOR = /* @__PURE__ */ Symbol("GENERATOR");
+var STYLER = /* @__PURE__ */ Symbol("STYLER");
+var IS_EMPTY = /* @__PURE__ */ Symbol("IS_EMPTY");
+var LEVEL = /* @__PURE__ */ Symbol("LEVEL");
+var styles2 = /* @__PURE__ */ Object.create(null);
 var assertValidLevel = (level) => {
   if (!Number.isSafeInteger(level) || level < 0 || level > 3) {
     throw new Error("The `level` should be an integer from 0 to 3");
@@ -4369,25 +4376,25 @@ var package_default = {
     commander: "^15.1.0"
   },
   devDependencies: {
-    "@types/bun": "^1.4.4",
-    "@types/node": "^26.6.6",
-    oxfmt: "^0.78.0",
-    oxlint: "^1.93.0",
-    typescript: "^7.0.2"
+    "@types/bun": "^1.5.0",
+    "@types/node": "^26.6.12",
+    oxfmt: "^0.83.0",
+    oxlint: "^1.98.0",
+    typescript: "^7.1.2"
   },
   engines: {
     bun: ">=1.0.0"
   },
-  packageManager: "bun@1.4.4"
+  packageManager: "bun@1.5.0"
 };
 
 // node_modules/chalk/source/index.js
 var { stdout: stdoutColor2, stderr: stderrColor2 } = supports_color_default;
-var GENERATOR2 = Symbol("GENERATOR");
-var STYLER2 = Symbol("STYLER");
-var IS_EMPTY2 = Symbol("IS_EMPTY");
-var LEVEL2 = Symbol("LEVEL");
-var styles3 = Object.create(null);
+var GENERATOR2 = /* @__PURE__ */ Symbol("GENERATOR");
+var STYLER2 = /* @__PURE__ */ Symbol("STYLER");
+var IS_EMPTY2 = /* @__PURE__ */ Symbol("IS_EMPTY");
+var LEVEL2 = /* @__PURE__ */ Symbol("LEVEL");
+var styles3 = /* @__PURE__ */ Object.create(null);
 var assertValidLevel2 = (level) => {
   if (!Number.isSafeInteger(level) || level < 0 || level > 3) {
     throw new Error("The `level` should be an integer from 0 to 3");
