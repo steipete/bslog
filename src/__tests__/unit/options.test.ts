@@ -1,40 +1,35 @@
 import { describe, expect, it } from "bun:test";
 import { Command } from "commander";
-import { registerLogCommand } from "../../utils/command-factory";
-import {
-  normalizeSourcesOption,
-  parseLimitOption,
-  parseWhereOption,
-  resolveRuntimeOptions,
-} from "../../utils/options";
+import { normalizeLimitValue } from "../../utils/limits";
+import { logCommand, logOptions, parseWhereOption, splitNames } from "../../utils/options";
 
 describe("CLI option helpers", () => {
-  describe("normalizeSourcesOption", () => {
+  describe("splitNames", () => {
     it("returns undefined for empty input", () => {
-      expect(normalizeSourcesOption(undefined)).toBeUndefined();
-      expect(normalizeSourcesOption("")).toBeUndefined();
+      expect(splitNames(undefined)).toBeUndefined();
+      expect(splitNames("")).toBeUndefined();
     });
 
     it("deduplicates and trims sources", () => {
-      expect(normalizeSourcesOption(["prod,dev", " prod "])).toEqual(["prod", "dev"]);
+      expect(splitNames(["prod,dev", " prod "])).toEqual(["prod", "dev"]);
     });
   });
 
-  describe("parseLimitOption", () => {
+  describe("normalizeLimitValue", () => {
     it("parses numeric values", () => {
-      expect(parseLimitOption("200")).toBe(200);
-      expect(parseLimitOption(50)).toBe(50);
-      expect(parseLimitOption("10000")).toBe(10000);
+      expect(normalizeLimitValue("200")).toBe(200);
+      expect(normalizeLimitValue(50)).toBe(50);
+      expect(normalizeLimitValue("10000")).toBe(10000);
     });
 
     it("returns undefined for invalid values", () => {
-      expect(parseLimitOption("foo")).toBeUndefined();
-      expect(parseLimitOption("0")).toBeUndefined();
-      expect(parseLimitOption("-5")).toBeUndefined();
-      expect(parseLimitOption("1.5")).toBeUndefined();
-      expect(parseLimitOption("1e3")).toBeUndefined();
-      expect(parseLimitOption("10001")).toBeUndefined();
-      expect(parseLimitOption(1.5)).toBeUndefined();
+      expect(normalizeLimitValue("foo")).toBeUndefined();
+      expect(normalizeLimitValue("0")).toBeUndefined();
+      expect(normalizeLimitValue("-5")).toBeUndefined();
+      expect(normalizeLimitValue("1.5")).toBeUndefined();
+      expect(normalizeLimitValue("1e3")).toBeUndefined();
+      expect(normalizeLimitValue("10001")).toBeUndefined();
+      expect(normalizeLimitValue(1.5)).toBeUndefined();
     });
   });
 
@@ -73,37 +68,41 @@ describe("CLI option helpers", () => {
     });
   });
 
-  describe("resolveRuntimeOptions", () => {
-    it("combines parsed limit, sources, and where filters", () => {
-      const result = resolveRuntimeOptions({
-        limit: "25",
-        sources: "prod,dev",
-        where: ["module=timeline"],
-        jq: ".[]",
-      });
-
-      expect(result.limit).toBe(25);
-      expect(result.sources).toEqual(["prod", "dev"]);
-      expect(result.where).toEqual({ module: "timeline" });
-      expect(result.jq).toBe(".[]");
+  it("passes shared log options and repeated filters through Commander", () => {
+    const command = logCommand(new Command("tail"));
+    command.parse([
+      "node",
+      "tail",
+      "demo",
+      "--hot-only",
+      "--limit",
+      "25",
+      "--sources",
+      "prod,dev",
+      "--where",
+      "module=timeline",
+      "attempt=3",
+      "--where",
+      "active=true",
+      "--jq",
+      " .[] ",
+    ]);
+    expect(logOptions(command, command.args[0])).toMatchObject({
+      source: "demo",
+      hotOnly: true,
+      limit: 25,
+      sources: ["prod", "dev"],
+      where: { module: "timeline", attempt: 3, active: true },
+      jq: ".[]",
     });
   });
 
-  it("passes --hot-only through shared log command options", async () => {
-    const program = new Command();
-    let receivedOptions: Record<string, unknown> | undefined;
-
-    registerLogCommand(program, {
-      name: "logs",
-      description: "Test command",
-      handler: ({ options }) => {
-        receivedOptions = options;
-        return Promise.resolve();
-      },
+  it("keeps empty values, decimals, embedded equals and non-JSON text", () => {
+    expect(parseWhereOption(["empty=", "ms=-.75", "url=a=b", "raw={invalid}"])).toEqual({
+      empty: "",
+      ms: -0.75,
+      url: "a=b",
+      raw: "{invalid}",
     });
-
-    await program.parseAsync(["node", "test", "logs", "--hot-only"]);
-
-    expect(receivedOptions?.hotOnly).toBe(true);
   });
 });

@@ -5,6 +5,7 @@ import type { LogEntry, QueryOptions } from "../types";
 import { loadConfig, resolveSourceAlias } from "../utils/config";
 import { formatOutput, type OutputFormat } from "../utils/formatter";
 import { resolveQueryLimit } from "../utils/limits";
+import { splitNames } from "../utils/options";
 
 type JqRunner = typeof spawnSync;
 let jqRunner: JqRunner = spawnSync;
@@ -15,12 +16,12 @@ export function __setJqRunnerForTests(runner?: JqRunner): void {
 
 type TailRuntimeOptions = {
   follow?: boolean;
-  interval?: number;
+  interval?: number | string;
   format?: string;
   jq?: string;
 };
 
-type TailOptions = Omit<QueryOptions, "fields"> &
+export type TailOptions = Omit<QueryOptions, "fields"> &
   TailRuntimeOptions & {
     fields?: string | string[];
   };
@@ -49,7 +50,7 @@ export async function tailLogs(options: TailOptions): Promise<void> {
     queryOptions.hotOnly = true;
   }
 
-  const normalizedFields = normalizeFieldsOption(rawFields);
+  const normalizedFields = splitNames(rawFields);
   if (normalizedFields) {
     queryOptions.fields = normalizedFields;
   } else {
@@ -303,52 +304,6 @@ function resolveInterval(value?: number | string): number {
     }
   }
   return 2000;
-}
-
-function normalizeFieldsOption(fields?: string | string[]): string[] | undefined {
-  if (!fields) {
-    return undefined;
-  }
-
-  const rawValues = Array.isArray(fields) ? fields : [fields];
-  const names = rawValues
-    .flatMap((value) => value.split(","))
-    .map((name) => name.trim())
-    .filter((name) => name.length > 0);
-
-  if (names.length === 0) {
-    return undefined;
-  }
-
-  return Array.from(new Set(names));
-}
-
-export function showErrors(
-  options: QueryOptions & { format?: string; sources?: string[]; jq?: string },
-): Promise<void> {
-  return tailLogs({
-    ...options,
-    level: "error",
-  });
-}
-
-export function showWarnings(
-  options: QueryOptions & { format?: string; sources?: string[]; jq?: string },
-): Promise<void> {
-  return tailLogs({
-    ...options,
-    level: "warning",
-  });
-}
-
-export function searchLogs(
-  pattern: string,
-  options: QueryOptions & { format?: string; sources?: string[]; jq?: string },
-): Promise<void> {
-  return tailLogs({
-    ...options,
-    search: pattern,
-  });
 }
 
 function printResults(entries: LogEntry[], format: OutputFormat, jqFilter?: string): void {

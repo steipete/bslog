@@ -1,122 +1,82 @@
-import type { QueryOptions } from "../types";
-import { normalizeLimitValue } from "./limits";
+import type { Command } from "commander";
+import type { TailOptions } from "../commands/tail";
+import { DEFAULT_QUERY_LIMIT, normalizeLimitValue } from "./limits";
 
-type MaybeString = string | undefined;
+export function logCommand(command: Command): Command {
+  return command
+    .argument("[source]", "Source name or alias")
+    .option("-n, --limit <number>", "Number of logs to fetch", String(DEFAULT_QUERY_LIMIT))
+    .option("--since <time>", "Time lower bound (e.g., 1h, 2d, 2024-01-01)")
+    .option("--until <time>", "Time upper bound (e.g., 2024-01-01T12:00)")
+    .option("--format <type>", "Output format (json|table|csv|pretty)", "pretty")
+    .option("--fields <names>", "Comma-separated list of fields to select (e.g., dt,message,level)")
+    .option("--sources <names>", "Comma-separated list of sources to merge")
+    .option("--hot-only", "Query hot storage only (faster, excludes archived logs)")
+    .option(
+      "--where <filter...>",
+      "Filter JSON fields (field=value). Repeat to add multiple filters",
+      (value: string, previous: string[]) => [...previous, value],
+      [],
+    )
+    .option("--jq <filter>", "Pipe JSON output through jq (requires jq in PATH)")
+    .option("-v, --verbose", "Show SQL query and debug information");
+}
 
-type RuntimeInput = {
-  limit?: unknown;
-  sources?: string | string[];
-  where?: string | string[];
-  jq?: unknown;
+type LogFlags = Omit<TailOptions, "limit" | "sources" | "where"> & {
+  limit: string;
+  sources?: string;
+  where: string[];
 };
 
-export type RuntimeOptions = Pick<QueryOptions, "limit" | "sources" | "where"> & {
-  jq?: string;
-};
+export function logOptions(command: Command, source?: string): TailOptions {
+  const { limit, sources, where, jq, ...flags } = command.opts<LogFlags>();
+  return {
+    ...flags,
+    source,
+    limit:
+      command.getOptionValueSource("limit") === "default" ? undefined : normalizeLimitValue(limit),
+    sources: splitNames(sources),
+    where: parseWhereOption(where),
+    jq: jq?.trim() || undefined,
+  };
+}
 
-export function normalizeSourcesOption(input?: string | string[]): string[] | undefined {
-  if (!input) {
-    return undefined;
-  }
-
-  const rawValues = Array.isArray(input) ? input : [input];
-  const names = rawValues
+export function splitNames(input?: string | string[]): string[] | undefined {
+  if (!input) return undefined;
+  const values = Array.isArray(input) ? input : [input];
+  const names = values
     .flatMap((value) => value.split(","))
     .map((name) => name.trim())
-    .filter((name) => name.length > 0);
-
-  if (names.length === 0) {
-    return undefined;
-  }
-
-  return Array.from(new Set(names));
+    .filter(Boolean);
+  return names.length ? [...new Set(names)] : undefined;
 }
 
-export function parseLimitOption(rawValue: unknown): number | undefined {
-  return normalizeLimitValue(rawValue);
-}
-
-export function parseWhereOption(input?: string | string[]): Record<string, unknown> | undefined {
-  if (!input) {
-    return undefined;
-  }
-
-  const rawValues = Array.isArray(input) ? input : [input];
+export function parseWhereOption(input: string[]): Record<string, unknown> | undefined {
   const where: Record<string, unknown> = {};
-
-  for (const raw of rawValues) {
-    if (!raw) {
-      continue;
-    }
-
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      continue;
-    }
-
-    const equalsIndex = trimmed.indexOf("=");
-    if (equalsIndex <= 0) {
-      continue;
-    }
-
-    const key = trimmed.slice(0, equalsIndex).trim();
-    if (!key) {
-      continue;
-    }
-
-    let valueString: MaybeString = trimmed.slice(equalsIndex + 1).trim();
-
-    if (valueString && valueString.length >= 2) {
-      const firstChar = valueString[0];
-      const lastChar = valueString[valueString.length - 1];
-      if ((firstChar === '"' && lastChar === '"') || (firstChar === "'" && lastChar === "'")) {
-        valueString = valueString.slice(1, -1);
-      }
-    }
-
-    const parsedValue = parseWhereValue(valueString);
-    where[key] = parsedValue;
+  for (const raw of input) {
+    const equals = raw.indexOf("=");
+    if (equals < 1) continue;
+    const key = raw.slice(0, equals).trim();
+    if (key) where[key] = parseWhereValue(raw.slice(equals + 1).trim());
   }
-
-  return Object.keys(where).length > 0 ? where : undefined;
+  return Object.keys(where).length ? where : undefined;
 }
 
-function parseWhereValue(value: MaybeString): unknown {
-  if (value === undefined) {
-    return undefined;
+function parseWhereValue(value: string): unknown {
+  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+    value = value.slice(1, -1);
   }
 
-  if (value.length === 0) {
-    return "";
+  switch (value.toLowerCase()) {
+    case "null":
+      return null;
+    case "true":
+      return true;
+    case "false":
+      return false;
   }
 
-  const lower = value.toLowerCase();
-  if (lower === "null") {
-    return null;
-  }
-
-  if (lower === "true") {
-    return true;
-  }
-
-  if (lower === "false") {
-    return false;
-  }
-
-  if (/^-?\d+$/.test(value)) {
-    const asNumber = Number.parseInt(value, 10);
-    if (!Number.isNaN(asNumber)) {
-      return asNumber;
-    }
-  }
-
-  if (/^-?\d*\.\d+$/.test(value)) {
-    const asFloat = Number.parseFloat(value);
-    if (!Number.isNaN(asFloat)) {
-      return asFloat;
-    }
-  }
-
+  if (/^-?(?:\d*\.)?\d+$/.test(value)) return Number(value);
   if (
     (value.startsWith("{") && value.endsWith("}")) ||
     (value.startsWith("[") && value.endsWith("]"))
@@ -124,24 +84,8 @@ function parseWhereValue(value: MaybeString): unknown {
     try {
       return JSON.parse(value);
     } catch {
-      // fall through to returning raw string if JSON parsing fails
+      return value;
     }
   }
-
   return value;
-}
-
-export function resolveRuntimeOptions(options: RuntimeInput): RuntimeOptions {
-  const limit = parseLimitOption(options.limit);
-  const sources = normalizeSourcesOption(options.sources);
-  const where = parseWhereOption(options.where);
-  const jq =
-    typeof options.jq === "string" && options.jq.trim().length > 0 ? options.jq.trim() : undefined;
-
-  return {
-    limit,
-    sources,
-    where,
-    jq,
-  };
 }
