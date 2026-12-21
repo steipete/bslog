@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import * as childProcess from "node:child_process";
 import chalk from "chalk";
 import { QueryAPI } from "../api/query";
 import type { LogEntry, QueryOptions } from "../types";
@@ -7,264 +7,75 @@ import { formatOutput, type OutputFormat } from "../utils/formatter";
 import { resolveQueryLimit } from "../utils/limits";
 import { splitNames } from "../utils/options";
 
-type JqRunner = typeof spawnSync;
-let jqRunner: JqRunner = spawnSync;
-
-export function __setJqRunnerForTests(runner?: JqRunner): void {
-  jqRunner = runner ?? spawnSync;
-}
-
-type TailRuntimeOptions = {
+export type TailOptions = Omit<QueryOptions, "fields"> & {
+  fields?: string | string[];
   follow?: boolean;
   interval?: number | string;
   format?: string;
   jq?: string;
 };
 
-export type TailOptions = Omit<QueryOptions, "fields"> &
-  TailRuntimeOptions & {
-    fields?: string | string[];
-  };
-
-type LogEntryWithSource = LogEntry & { source: string };
+const DEFAULT_INTERVAL_MS = 2000;
+const MAX_POLL_ROWS = 50;
 
 export async function tailLogs(options: TailOptions): Promise<void> {
   const api = new QueryAPI();
   const config = loadConfig();
+  const { follow, interval, format, jq, source, sources = [], fields, ...filters } = options;
+  const outputFormat = resolveFormat(format, jq);
+  const limit = resolveQueryLimit(filters.limit, config.defaultLimit);
+  const names = [source, ...sources].map(resolveSourceAlias).filter((name) => !!name);
+  const targets = names.length ? [...new Set(names)] : [resolveSourceAlias(config.defaultSource)];
+  const multiple = targets.length > 1;
+  const query: QueryOptions = { ...filters, fields: splitNames(fields) };
+  if (follow) query.hotOnly = true;
 
-  const {
-    follow,
-    interval,
-    format,
-    jq,
-    sources: multiSourceOption,
-    fields: rawFields,
-    ...remainingOptions
-  } = options;
+  let latest = new Map<string | undefined, string>();
 
-  const queryOptions: QueryOptions = {
-    ...(remainingOptions as QueryOptions),
-  };
-
-  if (follow) {
-    queryOptions.hotOnly = true;
-  }
-
-  const normalizedFields = splitNames(rawFields);
-  if (normalizedFields) {
-    queryOptions.fields = normalizedFields;
-  } else {
-    delete queryOptions.fields;
-  }
-
-  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
-
-  const resolvedSource = resolveSourceAlias(queryOptions.source);
-  if (resolvedSource) {
-    queryOptions.source = resolvedSource;
-  }
-
-  const resolvedSources = new Set<string>();
-  if (resolvedSource) {
-    resolvedSources.add(resolvedSource);
-  }
-
-  if (multiSourceOption?.length) {
-    for (const candidate of multiSourceOption) {
-      const resolved = resolveSourceAlias(candidate);
-      if (resolved) {
-        resolvedSources.add(resolved);
+  async function read(polling: boolean) {
+    const rowLimit = polling ? Math.min(MAX_POLL_ROWS, limit) : limit;
+    const rows: LogEntry[] = [];
+    const next = new Map(latest);
+    for (const target of targets) {
+      const previous = latest.get(target);
+      const since = previous || query.since || (polling ? "1m" : undefined);
+      const entries = await api.execute({ ...query, source: target, since, limit: rowLimit });
+      if (!entries.length) continue;
+      if (!previous || entries[0].dt > previous) next.set(target, entries[0].dt);
+      for (const entry of entries) {
+        rows.push(multiple ? { ...entry, source: target } : entry);
       }
     }
-  }
 
-  if (resolvedSources.size === 0) {
-    const defaultSource = resolveSourceAlias(config.defaultSource);
-    if (defaultSource) {
-      resolvedSources.add(defaultSource);
+    if (multiple) {
+      rows.sort((a, b) => (a.dt === b.dt ? 0 : a.dt < b.dt ? 1 : -1));
+      rows.length = Math.min(rows.length, rowLimit);
     }
+
+    const fresh = polling
+      ? rows.filter((row) => {
+          const previous = latest.get(
+            multiple && typeof row.source === "string" ? row.source : targets[0],
+          );
+          return !previous || row.dt > previous;
+        })
+      : rows;
+    if (fresh.length) printResults(fresh, outputFormat, jq);
+    // A failed source or print must leave the previous poll's cursors intact.
+    latest = next;
   }
 
   try {
-    if (resolvedSources.size <= 1) {
-      if (resolvedSources.size === 1) {
-        queryOptions.source = [...resolvedSources][0];
-      }
-
-      if (queryOptions.source === undefined) {
-        queryOptions.source = resolvedSource;
-      }
-
-      await runSingleSource(api, queryOptions, { follow, interval, format, jq });
-      return;
-    }
-
-    queryOptions.source = undefined;
-    await runMultiSource(api, queryOptions, { follow, interval, format, jq }, [...resolvedSources]);
-  } catch (error: unknown) {
+    await read(false);
+    if (!follow) return;
+    console.error(chalk.gray("\nFollowing logs... (Press Ctrl+C to stop)"));
+    scheduleFollowPoll(resolveInterval(interval), () => read(true));
+    process.stdin.resume();
+  } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(chalk.red(`Tail error: ${message}`));
     process.exit(1);
   }
-}
-
-async function runSingleSource(
-  api: QueryAPI,
-  options: QueryOptions,
-  runtime: TailRuntimeOptions,
-): Promise<void> {
-  const outputFormat = resolveFormat(runtime.format, runtime.jq);
-  let lastTimestamp: string | null = null;
-
-  const results = await api.execute(options);
-
-  if (results.length > 0) {
-    printResults(results, outputFormat, runtime.jq);
-    lastTimestamp = results[0].dt;
-  }
-
-  if (!runtime.follow) {
-    return;
-  }
-
-  console.error(chalk.gray("\nFollowing logs... (Press Ctrl+C to stop)"));
-  const intervalMs = resolveInterval(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, options.limit ?? 50));
-  const sinceFallback = options.since ?? "1m";
-
-  scheduleFollowPoll(intervalMs, async () => {
-    try {
-      const pollOptions: QueryOptions = {
-        ...options,
-        limit: pollLimit,
-        since: lastTimestamp || sinceFallback,
-      };
-
-      const newResults = await api.execute(pollOptions);
-      if (newResults.length === 0) {
-        return;
-      }
-
-      const previousTimestamp = lastTimestamp;
-      const filtered = previousTimestamp
-        ? newResults.filter((entry) => entry.dt > previousTimestamp)
-        : newResults;
-      if (filtered.length === 0) {
-        return;
-      }
-
-      printResults(filtered, outputFormat, runtime.jq);
-      lastTimestamp = filtered[0].dt;
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(chalk.red(`Polling error: ${message}`));
-    }
-  });
-
-  process.stdin.resume();
-}
-
-async function runMultiSource(
-  api: QueryAPI,
-  baseOptions: QueryOptions,
-  runtime: TailRuntimeOptions,
-  sources: string[],
-): Promise<void> {
-  const outputFormat = resolveFormat(runtime.format, runtime.jq);
-  const limit = baseOptions.limit ?? 100;
-  const perSourceLatest = new Map<string, string>();
-
-  const collect = async (
-    sinceMap?: Map<string, string>,
-    limitOverride?: number,
-    fallbackSince?: string,
-  ): Promise<{ combined: LogEntryWithSource[]; latestBySource: Map<string, string> }> => {
-    const limitPerSource = Math.max(1, limitOverride ?? limit);
-    const combined: LogEntryWithSource[] = [];
-    const latestBySource = new Map<string, string>();
-
-    for (const source of sources) {
-      const perSourceOptions: QueryOptions = {
-        ...baseOptions,
-        source,
-        limit: limitPerSource,
-      };
-
-      const sinceCandidate = sinceMap?.get(source) ?? baseOptions.since ?? fallbackSince;
-      perSourceOptions.since = sinceCandidate || undefined;
-
-      const result = await api.execute(perSourceOptions);
-      if (result.length > 0) {
-        latestBySource.set(source, result[0].dt);
-        for (const entry of result) {
-          combined.push({ ...entry, source });
-        }
-      }
-    }
-
-    combined.sort((a, b) => {
-      if (a.dt === b.dt) {
-        return 0;
-      }
-      return a.dt < b.dt ? 1 : -1;
-    });
-
-    return {
-      combined: combined.slice(0, limitPerSource),
-      latestBySource,
-    };
-  };
-
-  const { combined: initialCombined, latestBySource } = await collect();
-  for (const [source, dt] of latestBySource) {
-    perSourceLatest.set(source, dt);
-  }
-
-  if (initialCombined.length > 0) {
-    printResults(initialCombined, outputFormat, runtime.jq);
-  }
-
-  if (!runtime.follow) {
-    return;
-  }
-
-  console.error(chalk.gray("\nFollowing logs... (Press Ctrl+C to stop)"));
-  const intervalMs = resolveInterval(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, limit));
-  const fallbackSince = baseOptions.since ? undefined : "1m";
-
-  scheduleFollowPoll(intervalMs, async () => {
-    try {
-      const { combined, latestBySource: followLatest } = await collect(
-        perSourceLatest,
-        pollLimit,
-        fallbackSince,
-      );
-
-      if (combined.length > 0) {
-        const newEntries = combined.filter((entry) => {
-          const previous = perSourceLatest.get(entry.source);
-          return !previous || entry.dt > previous;
-        });
-
-        if (newEntries.length > 0) {
-          printResults(newEntries, outputFormat, runtime.jq);
-        }
-      }
-
-      for (const [source, dt] of followLatest) {
-        const previous = perSourceLatest.get(source);
-        if (!previous || dt > previous) {
-          perSourceLatest.set(source, dt);
-        }
-      }
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(chalk.red(`Polling error: ${message}`));
-    }
-  });
-
-  process.stdin.resume();
 }
 
 function scheduleFollowPoll(intervalMs: number, poll: () => Promise<void>): void {
@@ -276,6 +87,9 @@ function scheduleFollowPoll(intervalMs: number, poll: () => Promise<void>): void
     inFlight = true;
     try {
       await poll();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(chalk.red(`Polling error: ${message}`));
     } finally {
       inFlight = false;
     }
@@ -294,16 +108,8 @@ function resolveFormat(format: string | undefined, jqFilter?: string): OutputFor
 }
 
 function resolveInterval(value?: number | string): number {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number.parseInt(value, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return 2000;
+  const ms = typeof value === "string" ? Number.parseInt(value, 10) : value;
+  return ms && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_INTERVAL_MS;
 }
 
 function printResults(entries: LogEntry[], format: OutputFormat, jqFilter?: string): void {
@@ -315,7 +121,7 @@ function printResults(entries: LogEntry[], format: OutputFormat, jqFilter?: stri
   }
 
   try {
-    const result = jqRunner("jq", [jqFilter], {
+    const result = childProcess.spawnSync("jq", [jqFilter], {
       input: payload,
       encoding: "utf8",
     });
