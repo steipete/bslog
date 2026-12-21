@@ -4,9 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Correct the Query API authentication error so it only suggests supported ways to set credentials.
+## [1.7.2] - 2026-12-21
+
+**Highlights:** Log commands now respect your saved query limit, and read-only queries can run without overwriting damaged configuration files.
+
 - Honor the saved query limit in tail, errors, warnings, search and trace unless an explicit limit overrides it.
 - Preserve configuration files with a non-object root or invalid query history and let read-only queries continue without saving history.
+- Correct the Query API authentication error so it only suggests supported ways to set credentials.
+- Raise the documented and declared minimum Bun version to 1.0.4 because earlier versions lack `stripVTControlCharacters` and cannot start the bundled CLI.
 
 ## [1.7.1] - 2026-11-15
 

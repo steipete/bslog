@@ -14,7 +14,7 @@ bslog search "timeout" my-app-production --where service=api --format json
 
 ## Install
 
-The `bslog` executable starts Bun. Use a current [Bun](https://bun.sh) runtime, then install with npm or Bun.
+The `bslog` executable requires [Bun](https://bun.sh) 1.0.4 or later. Install it with npm or Bun.
 
 ```sh
 npm install --global @steipete/bslog
@@ -24,7 +24,7 @@ npm install --global @steipete/bslog
 bun add --global @steipete/bslog
 ```
 
-If an early Bun 1.0 release reports a missing `stripVTControlCharacters` import, upgrade Bun. The packaged CLI starts on Bun 1.0.4.
+If an early Bun 1.0 release reports a missing `stripVTControlCharacters` import, upgrade Bun.
 
 With Node.js 24 and the global npm install, you can also run the entrypoint directly.
 
