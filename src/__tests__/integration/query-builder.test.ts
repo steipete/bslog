@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { QueryAPI } from "../../api/query";
 import { Command } from "commander";
+import { QueryAPI } from "../../api/query";
 import { tailLogs } from "../../commands/tail";
 import { traceRequest } from "../../commands/trace";
 import { logCommand, logOptions } from "../../utils/options";
@@ -210,17 +210,6 @@ describe("Query Builder Integration", () => {
       expect(sql).toContain("WHERE raw LIKE '%user''s data%'");
     });
 
-    it("should build query with time range", async () => {
-      const sql = await queryAPI.buildQuery({
-        source: "test-source",
-        since: "2024-01-01T00:00:00Z",
-        until: "2024-01-02T00:00:00Z",
-      });
-
-      expect(sql).toContain("WHERE dt >= toDateTime64");
-      expect(sql).toContain("AND dt <= toDateTime64");
-    });
-
     it("should push time bounds into both storage branches", async () => {
       const sql = await queryAPI.buildQuery({
         source: "test-source",
@@ -348,7 +337,7 @@ describe("Query Builder Integration", () => {
 
       expect(sql).toContain("WHERE");
       expect(sql).toContain("AND");
-      expect(sql.match(/AND/g)?.length).toBe(2); // Two ANDs for three conditions
+      expect(sql.match(/AND/g)).toHaveLength(2);
     });
 
     it("should use default source from config when not specified", async () => {
@@ -360,11 +349,9 @@ describe("Query Builder Integration", () => {
     });
 
     it("should use default limit from config when not specified", async () => {
-      const sql = await queryAPI.buildQuery({
-        source: "test-source",
-      });
-
-      expect(sql).toContain("LIMIT 100");
+      saveConfig({ defaultLimit: 42 });
+      const sql = await queryAPI.buildQuery({ source: "test-source" });
+      expect(sql).toContain("LIMIT 42 FORMAT JSONEachRow");
     });
 
     it("should use default limit for direct invalid limit values", async () => {
@@ -430,15 +417,6 @@ describe("Query Builder Integration", () => {
       await expect(queryAPI.buildQuery({})).rejects.toThrow("No source specified");
     });
 
-    it("should handle source names with hyphens", async () => {
-      const sql = await queryAPI.buildQuery({
-        source: "test-source",
-        limit: 1,
-      });
-
-      expect(sql).toContain("t123456_test_source_logs");
-    });
-
     it("should build complex query with all options", async () => {
       const sql = await queryAPI.buildQuery({
         source: "test-source",
@@ -484,35 +462,12 @@ describe("Query Builder Integration", () => {
           "Executing query: SELECT dt, raw FROM (SELECT dt, raw FROM remote(t123456_test_source_logs)",
         ),
       );
-
-      consoleSpy.mockRestore();
     });
 
-    it("should not log SQL query when verbose is false", async () => {
+    it.each([false, undefined])("keeps SQL off stderr when verbose is %p", async (verbose) => {
       const consoleSpy = spyOn(console, "error").mockImplementation(() => undefined);
-
-      await queryAPI.execute({
-        source: "test-source",
-        verbose: false,
-        limit: 10,
-      });
-
+      await queryAPI.execute({ source: "test-source", verbose, limit: 10 });
       expect(consoleSpy).not.toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
-    });
-
-    it("should not log SQL query when verbose is undefined", async () => {
-      const consoleSpy = spyOn(console, "error").mockImplementation(() => undefined);
-
-      await queryAPI.execute({
-        source: "test-source",
-        limit: 10,
-      });
-
-      expect(consoleSpy).not.toHaveBeenCalled();
-
-      consoleSpy.mockRestore();
     });
   });
 

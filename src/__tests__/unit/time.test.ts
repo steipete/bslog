@@ -1,41 +1,18 @@
-import { beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, setSystemTime } from "bun:test";
 import { formatDateTime, parseTimeString, toClickHouseDateTime } from "../../utils/time";
 
 describe("Time Utilities", () => {
   describe("parseTimeString", () => {
-    let now: Date;
+    afterEach(() => setSystemTime());
 
-    beforeEach(() => {
-      now = new Date();
-    });
-
-    it("should parse relative hours", () => {
-      const result = parseTimeString("1h");
-      const expected = new Date(now.getTime() - 60 * 60 * 1000);
-
-      // Check within 1 second tolerance
-      expect(Math.abs(result.getTime() - expected.getTime())).toBeLessThan(1000);
-    });
-
-    it("should parse relative days", () => {
-      const result = parseTimeString("2d");
-      const expected = new Date(now.getTime() - 2 * 24 * 60 * 60 * 1000);
-
-      expect(Math.abs(result.getTime() - expected.getTime())).toBeLessThan(1000);
-    });
-
-    it("should parse relative minutes", () => {
-      const result = parseTimeString("30m");
-      const expected = new Date(now.getTime() - 30 * 60 * 1000);
-
-      expect(Math.abs(result.getTime() - expected.getTime())).toBeLessThan(1000);
-    });
-
-    it("should parse relative weeks", () => {
-      const result = parseTimeString("1w");
-      const expected = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-
-      expect(Math.abs(result.getTime() - expected.getTime())).toBeLessThan(1000);
+    it.each([
+      ["1h", "2024-01-15T09:30:00.000Z"],
+      ["2d", "2024-01-13T10:30:00.000Z"],
+      ["30m", "2024-01-15T10:00:00.000Z"],
+      ["1w", "2024-01-08T10:30:00.000Z"],
+    ])("resolves %s relative to the current time", (input, expected) => {
+      setSystemTime(new Date("2024-01-15T10:30:00Z"));
+      expect(parseTimeString(input).toISOString()).toBe(expected);
     });
 
     it("should parse ISO date strings", () => {
