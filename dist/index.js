@@ -4557,112 +4557,6 @@ var source_default2 = chalk2;
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-function getConfigDir() {
-  return process.env.BSLOG_CONFIG_DIR || join(homedir(), ".bslog");
-}
-function getConfigFile() {
-  return join(getConfigDir(), "config.json");
-}
-var DEFAULT_QUERY_BASE_URL = "https://eu-nbg-2-connect.betterstackdata.com";
-function getApiToken() {
-  const token = process.env.BETTERSTACK_API_TOKEN;
-  if (!token) {
-    throw new Error(`BETTERSTACK_API_TOKEN environment variable is not set.
-` + `Please add it to your shell configuration:
-` + 'export BETTERSTACK_API_TOKEN="your_token_here"');
-  }
-  return token;
-}
-function getQueryCredentials() {
-  const username = process.env.BETTERSTACK_QUERY_USERNAME;
-  const password = process.env.BETTERSTACK_QUERY_PASSWORD;
-  return { username, password };
-}
-function loadConfig() {
-  const configFile = getConfigFile();
-  if (!existsSync(configFile)) {
-    return {
-      defaultLimit: 100,
-      outputFormat: "json",
-      defaultLogLevel: "all",
-      queryHistory: [],
-      savedQueries: {}
-    };
-  }
-  try {
-    const content = readFileSync(configFile, "utf-8");
-    const parsed = JSON.parse(content);
-    if (!parsed.defaultLogLevel) {
-      parsed.defaultLogLevel = "all";
-    }
-    return parsed;
-  } catch {
-    console.warn("Failed to load config, using defaults");
-    return {
-      defaultLimit: 100,
-      outputFormat: "json",
-      defaultLogLevel: "all"
-    };
-  }
-}
-function saveConfig(config) {
-  const configDir = getConfigDir();
-  if (!existsSync(configDir)) {
-    mkdirSync(configDir, { recursive: true });
-  }
-  writeFileSync(getConfigFile(), JSON.stringify(config, null, 2));
-}
-
-class InvalidConfigError extends Error {
-}
-function updateConfig(updates) {
-  const configFile = getConfigFile();
-  if (existsSync(configFile)) {
-    try {
-      JSON.parse(readFileSync(configFile, "utf-8"));
-    } catch (error) {
-      if (!(error instanceof SyntaxError))
-        throw error;
-      throw new InvalidConfigError(`Refusing to overwrite invalid config at ${configFile}. Back up and repair the JSON file before retrying.`);
-    }
-  }
-  const config = loadConfig();
-  const newConfig = { ...config, ...updates };
-  saveConfig(newConfig);
-}
-function addToHistory(query) {
-  const config = loadConfig();
-  const history = config.queryHistory || [];
-  history.unshift(query);
-  if (history.length > 100) {
-    history.pop();
-  }
-  try {
-    updateConfig({ queryHistory: history });
-  } catch (error) {
-    if (!(error instanceof InvalidConfigError))
-      throw error;
-    console.warn(`Query history was not saved: ${error.message}`);
-  }
-}
-var SOURCE_ALIASES = {
-  dev: "sweetistics-dev",
-  development: "sweetistics-dev",
-  prod: "sweetistics",
-  production: "sweetistics",
-  staging: "sweetistics-staging",
-  test: "sweetistics-test"
-};
-function resolveSourceAlias(source) {
-  if (source === undefined || source === null) {
-    return;
-  }
-  const aliased = SOURCE_ALIASES[source.toLowerCase()];
-  if (aliased) {
-    return aliased;
-  }
-  return source;
-}
 
 // src/utils/limits.ts
 var DEFAULT_QUERY_LIMIT = 100;
@@ -4688,6 +4582,111 @@ function normalizeLimitNumber(value) {
     return;
   }
   return value;
+}
+
+// src/utils/config.ts
+function getConfigDir() {
+  return process.env.BSLOG_CONFIG_DIR || join(homedir(), ".bslog");
+}
+function getConfigFile() {
+  return join(getConfigDir(), "config.json");
+}
+var DEFAULT_QUERY_BASE_URL = "https://eu-nbg-2-connect.betterstackdata.com";
+function getApiToken() {
+  const token = process.env.BETTERSTACK_API_TOKEN;
+  if (!token) {
+    throw new Error(`BETTERSTACK_API_TOKEN environment variable is not set.
+` + `Please add it to your shell configuration:
+` + 'export BETTERSTACK_API_TOKEN="your_token_here"');
+  }
+  return token;
+}
+function getQueryCredentials() {
+  const username = process.env.BETTERSTACK_QUERY_USERNAME;
+  const password = process.env.BETTERSTACK_QUERY_PASSWORD;
+  return { username, password };
+}
+
+class InvalidConfigError extends Error {
+  constructor(path) {
+    super(`Refusing to overwrite invalid config at ${path}. Back up and repair the JSON file before retrying.`);
+  }
+}
+var defaults = {
+  defaultLimit: DEFAULT_QUERY_LIMIT,
+  outputFormat: "json",
+  defaultLogLevel: "all"
+};
+function readConfig() {
+  const path = getConfigFile();
+  if (!existsSync(path))
+    return { ...defaults, queryHistory: [], savedQueries: {} };
+  const content = readFileSync(path, "utf-8");
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new InvalidConfigError(path);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new InvalidConfigError(path);
+  }
+  const config = parsed;
+  config.defaultLogLevel ||= defaults.defaultLogLevel;
+  return config;
+}
+function loadConfig() {
+  try {
+    return readConfig();
+  } catch {
+    console.warn("Failed to load config, using defaults");
+    return { ...defaults };
+  }
+}
+function saveConfig(config) {
+  mkdirSync(getConfigDir(), { recursive: true });
+  writeFileSync(getConfigFile(), JSON.stringify(config, null, 2));
+}
+function configForUpdate() {
+  const config = readConfig();
+  const history = config.queryHistory;
+  if (history !== undefined && (!Array.isArray(history) || history.some((item) => typeof item !== "string"))) {
+    throw new InvalidConfigError(getConfigFile());
+  }
+  return config;
+}
+function updateConfig(updates) {
+  saveConfig({ ...configForUpdate(), ...updates });
+}
+var HISTORY_LIMIT = 100;
+function addToHistory(query) {
+  try {
+    const config = configForUpdate();
+    config.queryHistory = [query, ...config.queryHistory ?? []].slice(0, HISTORY_LIMIT);
+    saveConfig(config);
+  } catch (error) {
+    if (!(error instanceof InvalidConfigError))
+      throw error;
+    console.warn(`Query history was not saved: ${error.message}`);
+  }
+}
+var SOURCE_ALIASES = {
+  dev: "sweetistics-dev",
+  development: "sweetistics-dev",
+  prod: "sweetistics",
+  production: "sweetistics",
+  staging: "sweetistics-staging",
+  test: "sweetistics-test"
+};
+function resolveSourceAlias(source) {
+  if (source === undefined || source === null) {
+    return;
+  }
+  const aliased = SOURCE_ALIASES[source.toLowerCase()];
+  if (aliased) {
+    return aliased;
+  }
+  return source;
 }
 
 // src/commands/config.ts
@@ -5837,8 +5836,7 @@ async function tailLogs(options) {
   } else {
     delete queryOptions.fields;
   }
-  const limit = normalizeLimit(queryOptions.limit);
-  queryOptions.limit = limit;
+  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
   const resolvedSource = resolveSourceAlias(queryOptions.source);
   if (resolvedSource) {
     queryOptions.source = resolvedSource;
@@ -6031,9 +6029,6 @@ function resolveInterval(value) {
   }
   return 2000;
 }
-function normalizeLimit(limit) {
-  return normalizeLimitValue(limit) ?? DEFAULT_QUERY_LIMIT;
-}
 function normalizeFieldsOption(fields) {
   if (!fields) {
     return;
@@ -6130,8 +6125,7 @@ async function tailLogs2(options) {
   } else {
     delete queryOptions.fields;
   }
-  const limit = normalizeLimit2(queryOptions.limit);
-  queryOptions.limit = limit;
+  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
   const resolvedSource = resolveSourceAlias(queryOptions.source);
   if (resolvedSource) {
     queryOptions.source = resolvedSource;
@@ -6324,9 +6318,6 @@ function resolveInterval2(value) {
   }
   return 2000;
 }
-function normalizeLimit2(limit) {
-  return normalizeLimitValue(limit) ?? DEFAULT_QUERY_LIMIT;
-}
 function normalizeFieldsOption2(fields) {
   if (!fields) {
     return;
@@ -6508,7 +6499,10 @@ function registerLogCommand(program, config) {
     const options = rawArgs.pop();
     const commandOptions = options;
     const plainOptions = typeof commandOptions.opts === "function" ? commandOptions.opts() : options;
-    const runtime = resolveRuntimeOptions(plainOptions);
+    const runtime = resolveRuntimeOptions({
+      ...plainOptions,
+      limit: command.getOptionValueSource("limit") === "default" ? undefined : plainOptions.limit
+    });
     const filteredOptions = stripRuntimeOptionProps(plainOptions);
     await config.handler({
       args: rawArgs,

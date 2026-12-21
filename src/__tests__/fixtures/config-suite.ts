@@ -196,14 +196,17 @@ describe("Config Utilities", () => {
   });
 
   describe("updateConfig", () => {
-    it("does not replace an invalid config file", () => {
-      fs.writeFileSync(CONFIG_FILE, "{");
+    it.each(["{", "null", "42", '["keep"]', '{"queryHistory":"keep"}'])(
+      "preserves invalid config %s",
+      (content) => {
+        fs.writeFileSync(CONFIG_FILE, content);
 
-      expect(() => updateConfig({ defaultLimit: 5 })).toThrow(
-        /Refusing to overwrite invalid config/,
-      );
-      expect(fs.readFileSync(CONFIG_FILE, "utf-8")).toBe("{");
-    });
+        expect(() => updateConfig({ defaultLimit: 5 })).toThrow(
+          /Refusing to overwrite invalid config/,
+        );
+        expect(fs.readFileSync(CONFIG_FILE, "utf-8")).toBe(content);
+      },
+    );
 
     it("should merge updates with existing config", () => {
       const initial = {
@@ -262,10 +265,20 @@ describe("Config Utilities", () => {
   });
 
   describe("addToHistory", () => {
-    it("preserves malformed config without blocking a read-only query", () => {
-      fs.writeFileSync(CONFIG_FILE, "{");
-      expect(() => addToHistory("SELECT 1")).not.toThrow();
-      expect(fs.readFileSync(CONFIG_FILE, "utf-8")).toBe("{");
+    it.each(["{", "null", '["keep"]', '{"queryHistory":"keep"}'])(
+      "skips history for invalid config %s",
+      (content) => {
+        fs.writeFileSync(CONFIG_FILE, content);
+        expect(() => addToHistory("SELECT 1")).not.toThrow();
+        expect(fs.readFileSync(CONFIG_FILE, "utf-8")).toBe(content);
+      },
+    );
+
+    it("keeps the configured region when history cannot be updated", () => {
+      const queryBaseUrl = "https://query.invalid";
+      fs.writeFileSync(CONFIG_FILE, JSON.stringify({ queryBaseUrl, queryHistory: "invalid" }));
+      addToHistory("SELECT 1");
+      expect(loadConfig().queryBaseUrl).toBe(queryBaseUrl);
     });
 
     it("should add query to beginning of history", () => {

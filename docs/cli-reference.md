@@ -23,18 +23,18 @@ This page collects bslog's command and option reference. Run `bslog <command> --
 
 `tail`, `errors`, `warnings`, `search`, and `trace` share these options:
 
-| Option                 | Meaning                                                   |
-| ---------------------- | --------------------------------------------------------- |
-| `-n, --limit <number>` | Number of rows, from 1 through 10000; defaults to 100     |
-| `--since <time>`       | Inclusive lower time bound                                |
-| `--until <time>`       | Inclusive upper time bound                                |
-| `--format <type>`      | `pretty`, `json`, `table`, or `csv`                       |
-| `--fields <names>`     | Comma-separated selected fields                           |
-| `--sources <names>`    | Comma-separated sources to merge                          |
-| `--hot-only`           | Query hot storage only; excludes archived logs            |
-| `--where <filter...>`  | One or more `field=value` JSON filters                    |
-| `--jq <filter>`        | Run JSON output through `jq` if it is available in `PATH` |
-| `-v, --verbose`        | Print generated SQL and debugging details                 |
+| Option                 | Meaning                                                    |
+| ---------------------- | ---------------------------------------------------------- |
+| `-n, --limit <number>` | Row count from 1 through 10000, overriding the saved limit |
+| `--since <time>`       | Inclusive lower time bound                                 |
+| `--until <time>`       | Inclusive upper time bound                                 |
+| `--format <type>`      | `pretty`, `json`, `table`, or `csv`                        |
+| `--fields <names>`     | Comma-separated selected fields                            |
+| `--sources <names>`    | Comma-separated sources to merge                           |
+| `--hot-only`           | Query hot storage only; excludes archived logs             |
+| `--where <filter...>`  | One or more `field=value` JSON filters                     |
+| `--jq <filter>`        | Run JSON output through `jq` if it is available in `PATH`  |
+| `-v, --verbose`        | Print generated SQL and debugging details                  |
 
 Normal log commands query both Better Stack hot and archived storage, so they include archived matches. `--limit` still caps the rows returned. Use `--hot-only` for low-latency reads where archived results are not needed. `tail --follow` is always hot-only because it polls for new entries.
 
@@ -107,7 +107,7 @@ Multiple-source commands query each source, merge rows in descending `dt` order,
 
 ## Configuration
 
-Configuration is stored at `~/.bslog/config.json`.
+Configuration is stored at `~/.bslog/config.json`. Set a default row count with `bslog config set limit 25`. The direct log commands and structured queries use it when the query omits a limit. Raw SQL controls its own limit.
 
 | Key            | Meaning                     | Default                                        |
 | -------------- | --------------------------- | ---------------------------------------------- |
@@ -119,7 +119,7 @@ Configuration is stored at `~/.bslog/config.json`.
 
 Valid saved formats are `json`, `table`, `csv`, and `pretty`. Commands currently use their own output defaults unless `--format` is passed. Valid log levels are `all`, `debug`, `info`, `warning`, `error`, `fatal`, and `trace`; `warn` is normalized to `warning`.
 
-`BSLOG_CONFIG_DIR` overrides the directory containing `config.json`; unset or empty values use `~/.bslog`. `BSLOG_QUERY_HOST` overrides the saved `queryBaseUrl`. Credentials are read from environment variables and are not written to this file. Query history is retained in the same file, up to 100 entries.
+`BSLOG_CONFIG_DIR` overrides the directory containing `config.json`. Unset or empty values use `~/.bslog`. `BSLOG_QUERY_HOST` overrides the saved `queryBaseUrl`. Credentials are read from environment variables. The file stores up to 100 `query` and `sql` commands in the `queryHistory` string array. If the file is invalid, back it up and repair the JSON object or its history before saving settings.
 
 ## Built-in source aliases
 
