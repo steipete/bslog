@@ -6,12 +6,11 @@ import packageJson from "../package.json";
 import { setConfig, showConfig } from "./commands/config";
 import { runQuery, runSql } from "./commands/query";
 import { getSource, listSources } from "./commands/sources";
-import { searchLogs, showErrors, showWarnings, tailLogs } from "./commands/tail";
+import { tailLogs } from "./commands/tail";
 import { traceRequest } from "./commands/trace";
-import { mergeWithRuntime, registerLogCommand } from "./utils/command-factory";
+import { logCommand, logOptions } from "./utils/options";
 
-// Try to load .env file if it exists (for local development)
-// But don't use dotenv package to avoid debug messages
+// Load local defaults without overriding values already set in the shell.
 try {
   const fs = require("node:fs");
   const path = require("node:path");
@@ -34,19 +33,11 @@ try {
 
 const program = new Command();
 
-const cliVersion = typeof packageJson.version === "string" ? packageJson.version : "0.0.0";
-
 program
   .name("bslog")
   .description("Better Stack log query CLI with GraphQL-inspired syntax")
-  .version(cliVersion);
+  .version(packageJson.version);
 
-function extractStringOption(options: Record<string, unknown>, key: string): string | undefined {
-  const value = options[key];
-  return typeof value === "string" ? value : undefined;
-}
-
-// Query command - GraphQL-like syntax
 program
   .command("query")
   .argument("<query>", "GraphQL-like query string")
@@ -55,135 +46,72 @@ program
   .option("--hot-only", "Query hot storage only (faster, excludes archived logs)")
   .option("-v, --verbose", "Show SQL query and debug information")
   .description("Query logs using GraphQL-like syntax")
-  .action(async (query, options) => {
-    await runQuery(query, options);
-  });
+  .action(runQuery);
 
-// SQL command - raw ClickHouse SQL
 program
   .command("sql")
   .argument("<sql>", "Raw ClickHouse SQL query")
   .option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json")
   .option("-v, --verbose", "Show SQL query and debug information")
   .description("Execute raw ClickHouse SQL query")
-  .action(async (sql, options) => {
-    await runSql(sql, options);
+  .action(runSql);
+
+logCommand(program.command("tail"))
+  .description(
+    "Tail logs (similar to tail -f)\nExamples:\n  bslog tail                    # use default source\n  bslog tail sweetistics-dev    # use specific source\n  bslog tail prod -n 50         # tail production logs",
+  )
+  .option("-l, --level <level>", "Filter by log level")
+  .option("--subsystem <name>", "Filter by subsystem")
+  .option("-f, --follow", "Follow log output")
+  .option("--interval <ms>", "Polling interval in milliseconds", "2000")
+  .action(function (source?: string) {
+    return tailLogs(logOptions(this, source));
   });
 
-// Tail command - stream logs
-registerLogCommand(program, {
-  name: "tail",
-  description:
-    "Tail logs (similar to tail -f)\nExamples:\n  bslog tail                    # use default source\n  bslog tail sweetistics-dev    # use specific source\n  bslog tail prod -n 50         # tail production logs",
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  setup: (cmd) => {
-    cmd
-      .option("-l, --level <level>", "Filter by log level")
-      .option("--subsystem <name>", "Filter by subsystem")
-      .option("-f, --follow", "Follow log output")
-      .option("--interval <ms>", "Polling interval in milliseconds", "2000");
-  },
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption,
-    }) as Parameters<typeof tailLogs>[0];
-    await tailLogs(merged);
-  },
-});
-
-// Errors command - show only errors
-registerLogCommand(program, {
-  name: "errors",
-  description:
+logCommand(program.command("errors"))
+  .description(
     "Show only error logs\nExamples:\n  bslog errors                  # use default source\n  bslog errors sweetistics-dev  # errors from dev\n  bslog errors prod --since 1h  # recent prod errors",
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption,
-    }) as Parameters<typeof showErrors>[0];
-    await showErrors(merged);
-  },
-});
+  )
+  .action(function (source?: string) {
+    return tailLogs({ ...logOptions(this, source), level: "error" });
+  });
 
-// Warnings command - show only warnings
-registerLogCommand(program, {
-  name: "warnings",
-  description: "Show only warning logs",
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption,
-    }) as Parameters<typeof showWarnings>[0];
-    await showWarnings(merged);
-  },
-});
+logCommand(program.command("warnings"))
+  .description("Show only warning logs")
+  .action(function (source?: string) {
+    return tailLogs({ ...logOptions(this, source), level: "warning" });
+  });
 
-// Search command - search logs
-registerLogCommand(program, {
-  name: "search",
-  description:
+logCommand(program.command("search").argument("<pattern>", "Substring or expression to search for"))
+  .description(
     'Search logs for a pattern\nExamples:\n  bslog search "error"                    # search in default source\n  bslog search "error" sweetistics-dev    # search in dev\n  bslog search "timeout" prod --since 1h  # search recent prod logs',
-  arguments: [
-    { declaration: "<pattern>", description: "Substring or expression to search for" },
-    { declaration: "[source]", description: "Source name or alias" },
-  ],
-  setup: (cmd) => {
-    cmd.option("-l, --level <level>", "Filter by log level");
-  },
-  handler: async ({ args, runtime, options }) => {
-    const [pattern, sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption,
-    }) as Parameters<typeof searchLogs>[1];
-    await searchLogs(pattern, merged);
-  },
-});
+  )
+  .option("-l, --level <level>", "Filter by log level")
+  .action(function (search: string, source?: string) {
+    return tailLogs({ ...logOptions(this, source), search });
+  });
 
-registerLogCommand(program, {
-  name: "trace",
-  description: "Fetch all logs sharing a requestId across one or more sources",
-  arguments: [
-    { declaration: "<requestId>", description: "Request identifier to trace" },
-    { declaration: "[source]", description: "Source name or alias" },
-  ],
-  handler: async ({ args, runtime, options }) => {
-    const [requestId, sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption,
-    }) as Parameters<typeof traceRequest>[1];
-    await traceRequest(requestId, merged);
-  },
-});
+logCommand(program.command("trace").argument("<requestId>", "Request identifier to trace"))
+  .description("Fetch all logs sharing a requestId across one or more sources")
+  .action(function (requestId: string, source?: string) {
+    return traceRequest(requestId, logOptions(this, source));
+  });
 
-// Sources command group
 const sources = program.command("sources").description("Manage log sources");
 
 sources
   .command("list")
   .option("-f, --format <type>", "Output format (json|table|pretty)", "pretty")
   .description("List all available sources")
-  .action(async (options) => {
-    await listSources(options);
-  });
+  .action(listSources);
 
 sources
   .command("get")
   .argument("<name>", "Source name")
   .option("-f, --format <type>", "Output format (json|pretty)", "pretty")
   .description("Get details about a specific source")
-  .action(async (name, options) => {
-    await getSource(name, options);
-  });
+  .action(getSource);
 
-// Config command group
 const config = program.command("config").description("Manage configuration");
 
 config
@@ -191,19 +119,14 @@ config
   .argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)")
   .argument("<value>", "Configuration value")
   .description("Set a configuration value")
-  .action((key, value) => {
-    setConfig(key, value);
-  });
+  .action(setConfig);
 
 config
   .command("show")
   .option("-f, --format <type>", "Output format (json|pretty)", "pretty")
   .description("Show current configuration")
-  .action((options) => {
-    showConfig(options);
-  });
+  .action(showConfig);
 
-// Default source shorthand
 config
   .command("source")
   .argument("<name>", "Source name")
@@ -212,7 +135,6 @@ config
     setConfig("source", name);
   });
 
-// Help text with examples
 program.on("--help", () => {
   console.log("");
   console.log(chalk.bold("Examples:"));
@@ -249,10 +171,8 @@ program.on("--help", () => {
   console.log(chalk.dim("  $ source ~/.zshrc"));
 });
 
-// Parse and execute
-program.parse();
+await program.parseAsync();
 
-// Show help if no command provided
 if (program.args.length === 0) {
   program.help();
 }

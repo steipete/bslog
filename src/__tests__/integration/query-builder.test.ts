@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:te
 import { QueryAPI } from "../../api/query";
 import { Command } from "commander";
 import { tailLogs } from "../../commands/tail";
-import { registerLogCommand } from "../../utils/command-factory";
+import { traceRequest } from "../../commands/trace";
+import { logCommand, logOptions } from "../../utils/options";
 import { parseGraphQLQuery } from "../../parser/graphql";
 import { saveConfig } from "../../utils/config";
 import { useTestConfig } from "../fixtures/test-config";
@@ -44,13 +45,21 @@ describe("Query Builder Integration", () => {
     saveConfig({ defaultSource: "test-source", defaultLimit: 7 });
     spyOn(console, "log").mockImplementation(() => undefined);
     const program = new Command();
-    registerLogCommand(program, {
-      name: "tail",
-      description: "test",
-      handler: ({ runtime }) => tailLogs(runtime),
+    logCommand(program.command("tail")).action(function (source?: string) {
+      return tailLogs(logOptions(this, source));
     });
     await program.parseAsync(["node", "bslog", "tail", ...args]);
     expect(lastSql).toContain(` LIMIT ${expected} FORMAT JSONEachRow`);
+  });
+
+  it("traces a request without changing the caller's filters", async () => {
+    spyOn(console, "log").mockImplementation(() => undefined);
+    const where = { module: "api", requestId: "old" };
+    await traceRequest("abc-123", { where, sources: ["dev"] });
+    expect(lastSql).toContain("t123456_sweetistics_dev_logs");
+    expect(lastSql).toContain("JSON_VALUE(raw, '$.module') = 'api'");
+    expect(lastSql).toContain("JSON_VALUE(raw, '$.requestId') = 'abc-123'");
+    expect(where).toEqual({ module: "api", requestId: "old" });
   });
 
   it("adds JSON output to raw SQL with format functions and trailing comments", async () => {

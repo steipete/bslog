@@ -5811,6 +5811,17 @@ function formatBytes(bytes) {
 
 // src/commands/tail.ts
 import { spawnSync } from "node:child_process";
+
+// src/utils/options.ts
+function splitNames(input) {
+  if (!input)
+    return;
+  const values = Array.isArray(input) ? input : [input];
+  const names = values.flatMap((value) => value.split(",")).map((name) => name.trim()).filter(Boolean);
+  return names.length ? [...new Set(names)] : undefined;
+}
+
+// src/commands/tail.ts
 var jqRunner = spawnSync;
 async function tailLogs(options) {
   const api = new QueryAPI;
@@ -5830,7 +5841,7 @@ async function tailLogs(options) {
   if (follow) {
     queryOptions.hotOnly = true;
   }
-  const normalizedFields = normalizeFieldsOption(rawFields);
+  const normalizedFields = splitNames(rawFields);
   if (normalizedFields) {
     queryOptions.fields = normalizedFields;
   } else {
@@ -6029,35 +6040,6 @@ function resolveInterval(value) {
   }
   return 2000;
 }
-function normalizeFieldsOption(fields) {
-  if (!fields) {
-    return;
-  }
-  const rawValues = Array.isArray(fields) ? fields : [fields];
-  const names = rawValues.flatMap((value) => value.split(",")).map((name) => name.trim()).filter((name) => name.length > 0);
-  if (names.length === 0) {
-    return;
-  }
-  return Array.from(new Set(names));
-}
-function showErrors(options) {
-  return tailLogs({
-    ...options,
-    level: "error"
-  });
-}
-function showWarnings(options) {
-  return tailLogs({
-    ...options,
-    level: "warning"
-  });
-}
-function searchLogs(pattern, options) {
-  return tailLogs({
-    ...options,
-    search: pattern
-  });
-}
 function printResults(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
   if (!jqFilter) {
@@ -6119,7 +6101,7 @@ async function tailLogs2(options) {
   if (follow) {
     queryOptions.hotOnly = true;
   }
-  const normalizedFields = normalizeFieldsOption2(rawFields);
+  const normalizedFields = splitNames(rawFields);
   if (normalizedFields) {
     queryOptions.fields = normalizedFields;
   } else {
@@ -6318,17 +6300,6 @@ function resolveInterval2(value) {
   }
   return 2000;
 }
-function normalizeFieldsOption2(fields) {
-  if (!fields) {
-    return;
-  }
-  const rawValues = Array.isArray(fields) ? fields : [fields];
-  const names = rawValues.flatMap((value) => value.split(",")).map((name) => name.trim()).filter((name) => name.length > 0);
-  if (names.length === 0) {
-    return;
-  }
-  return Array.from(new Set(names));
-}
 function printResults2(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
   if (!jqFilter) {
@@ -6370,173 +6341,66 @@ function printResults2(entries, format, jqFilter) {
 }
 
 // src/commands/trace.ts
-async function traceRequest(requestId, options, executor = tailLogs2) {
-  const where = options.where ? { ...options.where } : {};
-  where.requestId = requestId;
-  await executor({
-    ...options,
-    where
-  });
+function traceRequest(requestId, options) {
+  return tailLogs2({ ...options, where: { ...options.where, requestId } });
 }
 
 // src/utils/options.ts
-function normalizeSourcesOption(input) {
-  if (!input) {
-    return;
-  }
-  const rawValues = Array.isArray(input) ? input : [input];
-  const names = rawValues.flatMap((value) => value.split(",")).map((name) => name.trim()).filter((name) => name.length > 0);
-  if (names.length === 0) {
-    return;
-  }
-  return Array.from(new Set(names));
+function logCommand(command) {
+  return command.argument("[source]", "Source name or alias").option("-n, --limit <number>", "Number of logs to fetch", String(DEFAULT_QUERY_LIMIT)).option("--since <time>", "Time lower bound (e.g., 1h, 2d, 2024-01-01)").option("--until <time>", "Time upper bound (e.g., 2024-01-01T12:00)").option("--format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--fields <names>", "Comma-separated list of fields to select (e.g., dt,message,level)").option("--sources <names>", "Comma-separated list of sources to merge").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("--where <filter...>", "Filter JSON fields (field=value). Repeat to add multiple filters", (value, previous) => [...previous, value], []).option("--jq <filter>", "Pipe JSON output through jq (requires jq in PATH)").option("-v, --verbose", "Show SQL query and debug information");
 }
-function parseLimitOption(rawValue) {
-  return normalizeLimitValue(rawValue);
+function logOptions(command, source) {
+  const { limit, sources, where, jq, ...flags } = command.opts();
+  return {
+    ...flags,
+    source,
+    limit: command.getOptionValueSource("limit") === "default" ? undefined : normalizeLimitValue(limit),
+    sources: splitNames2(sources),
+    where: parseWhereOption(where),
+    jq: jq?.trim() || undefined
+  };
+}
+function splitNames2(input) {
+  if (!input)
+    return;
+  const values = Array.isArray(input) ? input : [input];
+  const names = values.flatMap((value) => value.split(",")).map((name) => name.trim()).filter(Boolean);
+  return names.length ? [...new Set(names)] : undefined;
 }
 function parseWhereOption(input) {
-  if (!input) {
-    return;
-  }
-  const rawValues = Array.isArray(input) ? input : [input];
   const where = {};
-  for (const raw of rawValues) {
-    if (!raw) {
+  for (const raw of input) {
+    const equals = raw.indexOf("=");
+    if (equals < 1)
       continue;
-    }
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      continue;
-    }
-    const equalsIndex = trimmed.indexOf("=");
-    if (equalsIndex <= 0) {
-      continue;
-    }
-    const key = trimmed.slice(0, equalsIndex).trim();
-    if (!key) {
-      continue;
-    }
-    let valueString = trimmed.slice(equalsIndex + 1).trim();
-    if (valueString && valueString.length >= 2) {
-      const firstChar = valueString[0];
-      const lastChar = valueString[valueString.length - 1];
-      if (firstChar === '"' && lastChar === '"' || firstChar === "'" && lastChar === "'") {
-        valueString = valueString.slice(1, -1);
-      }
-    }
-    const parsedValue = parseWhereValue(valueString);
-    where[key] = parsedValue;
+    const key = raw.slice(0, equals).trim();
+    if (key)
+      where[key] = parseWhereValue(raw.slice(equals + 1).trim());
   }
-  return Object.keys(where).length > 0 ? where : undefined;
+  return Object.keys(where).length ? where : undefined;
 }
 function parseWhereValue(value) {
-  if (value === undefined) {
-    return;
+  if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) {
+    value = value.slice(1, -1);
   }
-  if (value.length === 0) {
-    return "";
+  switch (value.toLowerCase()) {
+    case "null":
+      return null;
+    case "true":
+      return true;
+    case "false":
+      return false;
   }
-  const lower = value.toLowerCase();
-  if (lower === "null") {
-    return null;
-  }
-  if (lower === "true") {
-    return true;
-  }
-  if (lower === "false") {
-    return false;
-  }
-  if (/^-?\d+$/.test(value)) {
-    const asNumber = Number.parseInt(value, 10);
-    if (!Number.isNaN(asNumber)) {
-      return asNumber;
-    }
-  }
-  if (/^-?\d*\.\d+$/.test(value)) {
-    const asFloat = Number.parseFloat(value);
-    if (!Number.isNaN(asFloat)) {
-      return asFloat;
-    }
-  }
+  if (/^-?(?:\d*\.)?\d+$/.test(value))
+    return Number(value);
   if (value.startsWith("{") && value.endsWith("}") || value.startsWith("[") && value.endsWith("]")) {
     try {
       return JSON.parse(value);
-    } catch {}
-  }
-  return value;
-}
-function resolveRuntimeOptions(options) {
-  const limit = parseLimitOption(options.limit);
-  const sources = normalizeSourcesOption(options.sources);
-  const where = parseWhereOption(options.where);
-  const jq = typeof options.jq === "string" && options.jq.trim().length > 0 ? options.jq.trim() : undefined;
-  return {
-    limit,
-    sources,
-    where,
-    jq
-  };
-}
-
-// src/utils/command-factory.ts
-var collectWhereFilters = (value, previous = []) => [
-  ...previous,
-  value
-];
-function registerLogCommand(program, config) {
-  const command = program.command(config.name);
-  command.description(config.description);
-  if (config.arguments) {
-    for (const arg of config.arguments) {
-      command.argument(arg.declaration, arg.description);
+    } catch {
+      return value;
     }
   }
-  applySharedLogOptions(command);
-  if (config.setup) {
-    config.setup(command);
-  }
-  command.action(async (...rawArgs) => {
-    const options = rawArgs.pop();
-    const commandOptions = options;
-    const plainOptions = typeof commandOptions.opts === "function" ? commandOptions.opts() : options;
-    const runtime = resolveRuntimeOptions({
-      ...plainOptions,
-      limit: command.getOptionValueSource("limit") === "default" ? undefined : plainOptions.limit
-    });
-    const filteredOptions = stripRuntimeOptionProps(plainOptions);
-    await config.handler({
-      args: rawArgs,
-      runtime,
-      options: filteredOptions
-    });
-  });
-  return command;
-}
-function mergeWithRuntime(options, runtime, extras = {}) {
-  const merged = {
-    ...options,
-    ...extras
-  };
-  if (runtime.limit !== undefined) {
-    merged.limit = runtime.limit;
-  }
-  if (runtime.sources && runtime.sources.length > 0) {
-    merged.sources = runtime.sources;
-  }
-  if (runtime.where && Object.keys(runtime.where).length > 0) {
-    merged.where = runtime.where;
-  }
-  if (runtime.jq) {
-    merged.jq = runtime.jq;
-  }
-  return merged;
-}
-function applySharedLogOptions(command) {
-  command.option("-n, --limit <number>", "Number of logs to fetch", "100").option("--since <time>", "Time lower bound (e.g., 1h, 2d, 2024-01-01)").option("--until <time>", "Time upper bound (e.g., 2024-01-01T12:00)").option("--format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--fields <names>", "Comma-separated list of fields to select (e.g., dt,message,level)").option("--sources <names>", "Comma-separated list of sources to merge").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("--where <filter...>", "Filter JSON fields (field=value). Repeat to add multiple filters", collectWhereFilters, []).option("--jq <filter>", "Pipe JSON output through jq (requires jq in PATH)").option("-v, --verbose", "Show SQL query and debug information");
-}
-function stripRuntimeOptionProps(options) {
-  const { limit: _limit, sources: _sources, where: _where, jq: _jq, ...rest } = options;
-  return rest;
+  return value;
 }
 
 // src/index.ts
@@ -6559,121 +6423,42 @@ try {
   }
 } catch {}
 var program2 = new Command;
-var cliVersion = typeof package_default.version === "string" ? package_default.version : "0.0.0";
-program2.name("bslog").description("Better Stack log query CLI with GraphQL-inspired syntax").version(cliVersion);
-function extractStringOption(options, key) {
-  const value = options[key];
-  return typeof value === "string" ? value : undefined;
-}
-program2.command("query").argument("<query>", "GraphQL-like query string").option("-s, --source <name>", "Source name").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("-v, --verbose", "Show SQL query and debug information").description("Query logs using GraphQL-like syntax").action(async (query, options) => {
-  await runQuery(query, options);
-});
-program2.command("sql").argument("<sql>", "Raw ClickHouse SQL query").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json").option("-v, --verbose", "Show SQL query and debug information").description("Execute raw ClickHouse SQL query").action(async (sql, options) => {
-  await runSql(sql, options);
-});
-registerLogCommand(program2, {
-  name: "tail",
-  description: `Tail logs (similar to tail -f)
+program2.name("bslog").description("Better Stack log query CLI with GraphQL-inspired syntax").version(package_default.version);
+program2.command("query").argument("<query>", "GraphQL-like query string").option("-s, --source <name>", "Source name").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("-v, --verbose", "Show SQL query and debug information").description("Query logs using GraphQL-like syntax").action(runQuery);
+program2.command("sql").argument("<sql>", "Raw ClickHouse SQL query").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json").option("-v, --verbose", "Show SQL query and debug information").description("Execute raw ClickHouse SQL query").action(runSql);
+logCommand(program2.command("tail")).description(`Tail logs (similar to tail -f)
 Examples:
   bslog tail                    # use default source
   bslog tail sweetistics-dev    # use specific source
-  bslog tail prod -n 50         # tail production logs`,
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  setup: (cmd) => {
-    cmd.option("-l, --level <level>", "Filter by log level").option("--subsystem <name>", "Filter by subsystem").option("-f, --follow", "Follow log output").option("--interval <ms>", "Polling interval in milliseconds", "2000");
-  },
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption
-    });
-    await tailLogs(merged);
-  }
+  bslog tail prod -n 50         # tail production logs`).option("-l, --level <level>", "Filter by log level").option("--subsystem <name>", "Filter by subsystem").option("-f, --follow", "Follow log output").option("--interval <ms>", "Polling interval in milliseconds", "2000").action(function(source) {
+  return tailLogs(logOptions(this, source));
 });
-registerLogCommand(program2, {
-  name: "errors",
-  description: `Show only error logs
+logCommand(program2.command("errors")).description(`Show only error logs
 Examples:
   bslog errors                  # use default source
   bslog errors sweetistics-dev  # errors from dev
-  bslog errors prod --since 1h  # recent prod errors`,
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption
-    });
-    await showErrors(merged);
-  }
+  bslog errors prod --since 1h  # recent prod errors`).action(function(source) {
+  return tailLogs({ ...logOptions(this, source), level: "error" });
 });
-registerLogCommand(program2, {
-  name: "warnings",
-  description: "Show only warning logs",
-  arguments: [{ declaration: "[source]", description: "Source name or alias" }],
-  handler: async ({ args, runtime, options }) => {
-    const [sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption
-    });
-    await showWarnings(merged);
-  }
+logCommand(program2.command("warnings")).description("Show only warning logs").action(function(source) {
+  return tailLogs({ ...logOptions(this, source), level: "warning" });
 });
-registerLogCommand(program2, {
-  name: "search",
-  description: `Search logs for a pattern
+logCommand(program2.command("search").argument("<pattern>", "Substring or expression to search for")).description(`Search logs for a pattern
 Examples:
   bslog search "error"                    # search in default source
   bslog search "error" sweetistics-dev    # search in dev
-  bslog search "timeout" prod --since 1h  # search recent prod logs`,
-  arguments: [
-    { declaration: "<pattern>", description: "Substring or expression to search for" },
-    { declaration: "[source]", description: "Source name or alias" }
-  ],
-  setup: (cmd) => {
-    cmd.option("-l, --level <level>", "Filter by log level");
-  },
-  handler: async ({ args, runtime, options }) => {
-    const [pattern, sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption
-    });
-    await searchLogs(pattern, merged);
-  }
+  bslog search "timeout" prod --since 1h  # search recent prod logs`).option("-l, --level <level>", "Filter by log level").action(function(search, source) {
+  return tailLogs({ ...logOptions(this, source), search });
 });
-registerLogCommand(program2, {
-  name: "trace",
-  description: "Fetch all logs sharing a requestId across one or more sources",
-  arguments: [
-    { declaration: "<requestId>", description: "Request identifier to trace" },
-    { declaration: "[source]", description: "Source name or alias" }
-  ],
-  handler: async ({ args, runtime, options }) => {
-    const [requestId, sourceArg] = args;
-    const sourceOption = extractStringOption(options, "source");
-    const merged = mergeWithRuntime(options, runtime, {
-      source: sourceArg ?? sourceOption
-    });
-    await traceRequest(requestId, merged);
-  }
+logCommand(program2.command("trace").argument("<requestId>", "Request identifier to trace")).description("Fetch all logs sharing a requestId across one or more sources").action(function(requestId, source) {
+  return traceRequest(requestId, logOptions(this, source));
 });
 var sources = program2.command("sources").description("Manage log sources");
-sources.command("list").option("-f, --format <type>", "Output format (json|table|pretty)", "pretty").description("List all available sources").action(async (options) => {
-  await listSources(options);
-});
-sources.command("get").argument("<name>", "Source name").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Get details about a specific source").action(async (name, options) => {
-  await getSource(name, options);
-});
+sources.command("list").option("-f, --format <type>", "Output format (json|table|pretty)", "pretty").description("List all available sources").action(listSources);
+sources.command("get").argument("<name>", "Source name").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Get details about a specific source").action(getSource);
 var config = program2.command("config").description("Manage configuration");
-config.command("set").argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)").argument("<value>", "Configuration value").description("Set a configuration value").action((key, value) => {
-  setConfig(key, value);
-});
-config.command("show").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Show current configuration").action((options) => {
-  showConfig(options);
-});
+config.command("set").argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)").argument("<value>", "Configuration value").description("Set a configuration value").action(setConfig);
+config.command("show").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Show current configuration").action(showConfig);
 config.command("source").argument("<name>", "Source name").description("Set default source (shorthand for config set source)").action((name) => {
   setConfig("source", name);
 });
@@ -6710,7 +6495,7 @@ program2.on("--help", () => {
   console.log("  Add to ~/.zshrc (or ~/.bashrc) then reload with:");
   console.log(source_default.dim("  $ source ~/.zshrc"));
 });
-program2.parse();
+await program2.parseAsync();
 if (program2.args.length === 0) {
   program2.help();
 }
