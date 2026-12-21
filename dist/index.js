@@ -5700,7 +5700,7 @@ function formatBytes(bytes) {
 }
 
 // src/commands/tail.ts
-import { spawnSync } from "node:child_process";
+import * as childProcess2 from "node:child_process";
 
 // src/utils/options.ts
 function splitNames(input) {
@@ -5712,188 +5712,62 @@ function splitNames(input) {
 }
 
 // src/commands/tail.ts
-var jqRunner = spawnSync;
+var DEFAULT_INTERVAL_MS = 2000;
+var MAX_POLL_ROWS = 50;
 async function tailLogs(options) {
   const api = new QueryAPI;
   const config = loadConfig();
-  const {
-    follow,
-    interval,
-    format,
-    jq,
-    sources: multiSourceOption,
-    fields: rawFields,
-    ...remainingOptions
-  } = options;
-  const queryOptions = {
-    ...remainingOptions
-  };
-  if (follow) {
-    queryOptions.hotOnly = true;
-  }
-  const normalizedFields = splitNames(rawFields);
-  if (normalizedFields) {
-    queryOptions.fields = normalizedFields;
-  } else {
-    delete queryOptions.fields;
-  }
-  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
-  const resolvedSource = resolveSourceAlias(queryOptions.source);
-  if (resolvedSource) {
-    queryOptions.source = resolvedSource;
-  }
-  const resolvedSources = new Set;
-  if (resolvedSource) {
-    resolvedSources.add(resolvedSource);
-  }
-  if (multiSourceOption?.length) {
-    for (const candidate of multiSourceOption) {
-      const resolved = resolveSourceAlias(candidate);
-      if (resolved) {
-        resolvedSources.add(resolved);
+  const { follow, interval, format, jq, source, sources = [], fields, ...filters } = options;
+  const outputFormat = resolveFormat(format, jq);
+  const limit = resolveQueryLimit(filters.limit, config.defaultLimit);
+  const names = [source, ...sources].map(resolveSourceAlias).filter((name) => !!name);
+  const targets = names.length ? [...new Set(names)] : [resolveSourceAlias(config.defaultSource)];
+  const multiple = targets.length > 1;
+  const query = { ...filters, fields: splitNames(fields) };
+  if (follow)
+    query.hotOnly = true;
+  let latest = new Map;
+  async function read(polling) {
+    const rowLimit = polling ? Math.min(MAX_POLL_ROWS, limit) : limit;
+    const rows = [];
+    const next = new Map(latest);
+    for (const target of targets) {
+      const previous = latest.get(target);
+      const since = previous || query.since || (polling ? "1m" : undefined);
+      const entries = await api.execute({ ...query, source: target, since, limit: rowLimit });
+      if (!entries.length)
+        continue;
+      if (!previous || entries[0].dt > previous)
+        next.set(target, entries[0].dt);
+      for (const entry of entries) {
+        rows.push(multiple ? { ...entry, source: target } : entry);
       }
     }
-  }
-  if (resolvedSources.size === 0) {
-    const defaultSource = resolveSourceAlias(config.defaultSource);
-    if (defaultSource) {
-      resolvedSources.add(defaultSource);
+    if (multiple) {
+      rows.sort((a, b) => a.dt === b.dt ? 0 : a.dt < b.dt ? 1 : -1);
+      rows.length = Math.min(rows.length, rowLimit);
     }
+    const fresh = polling ? rows.filter((row) => {
+      const previous = latest.get(multiple && typeof row.source === "string" ? row.source : targets[0]);
+      return !previous || row.dt > previous;
+    }) : rows;
+    if (fresh.length)
+      printResults2(fresh, outputFormat, jq);
+    latest = next;
   }
   try {
-    if (resolvedSources.size <= 1) {
-      if (resolvedSources.size === 1) {
-        queryOptions.source = [...resolvedSources][0];
-      }
-      if (queryOptions.source === undefined) {
-        queryOptions.source = resolvedSource;
-      }
-      await runSingleSource(api, queryOptions, { follow, interval, format, jq });
+    await read(false);
+    if (!follow)
       return;
-    }
-    queryOptions.source = undefined;
-    await runMultiSource(api, queryOptions, { follow, interval, format, jq }, [...resolvedSources]);
+    console.error(source_default2.gray(`
+Following logs... (Press Ctrl+C to stop)`));
+    scheduleFollowPoll(resolveInterval(interval), () => read(true));
+    process.stdin.resume();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(source_default2.red(`Tail error: ${message}`));
     process.exit(1);
   }
-}
-async function runSingleSource(api, options, runtime) {
-  const outputFormat = resolveFormat(runtime.format, runtime.jq);
-  let lastTimestamp = null;
-  const results = await api.execute(options);
-  if (results.length > 0) {
-    printResults2(results, outputFormat, runtime.jq);
-    lastTimestamp = results[0].dt;
-  }
-  if (!runtime.follow) {
-    return;
-  }
-  console.error(source_default2.gray(`
-Following logs... (Press Ctrl+C to stop)`));
-  const intervalMs = resolveInterval(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, options.limit ?? 50));
-  const sinceFallback = options.since ?? "1m";
-  scheduleFollowPoll(intervalMs, async () => {
-    try {
-      const pollOptions = {
-        ...options,
-        limit: pollLimit,
-        since: lastTimestamp || sinceFallback
-      };
-      const newResults = await api.execute(pollOptions);
-      if (newResults.length === 0) {
-        return;
-      }
-      const previousTimestamp = lastTimestamp;
-      const filtered = previousTimestamp ? newResults.filter((entry) => entry.dt > previousTimestamp) : newResults;
-      if (filtered.length === 0) {
-        return;
-      }
-      printResults2(filtered, outputFormat, runtime.jq);
-      lastTimestamp = filtered[0].dt;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(source_default2.red(`Polling error: ${message}`));
-    }
-  });
-  process.stdin.resume();
-}
-async function runMultiSource(api, baseOptions, runtime, sources) {
-  const outputFormat = resolveFormat(runtime.format, runtime.jq);
-  const limit = baseOptions.limit ?? 100;
-  const perSourceLatest = new Map;
-  const collect = async (sinceMap, limitOverride, fallbackSince) => {
-    const limitPerSource = Math.max(1, limitOverride ?? limit);
-    const combined = [];
-    const latestBySource = new Map;
-    for (const source of sources) {
-      const perSourceOptions = {
-        ...baseOptions,
-        source,
-        limit: limitPerSource
-      };
-      const sinceCandidate = sinceMap?.get(source) ?? baseOptions.since ?? fallbackSince;
-      perSourceOptions.since = sinceCandidate || undefined;
-      const result = await api.execute(perSourceOptions);
-      if (result.length > 0) {
-        latestBySource.set(source, result[0].dt);
-        for (const entry of result) {
-          combined.push({ ...entry, source });
-        }
-      }
-    }
-    combined.sort((a, b) => {
-      if (a.dt === b.dt) {
-        return 0;
-      }
-      return a.dt < b.dt ? 1 : -1;
-    });
-    return {
-      combined: combined.slice(0, limitPerSource),
-      latestBySource
-    };
-  };
-  const { combined: initialCombined, latestBySource } = await collect();
-  for (const [source, dt] of latestBySource) {
-    perSourceLatest.set(source, dt);
-  }
-  if (initialCombined.length > 0) {
-    printResults2(initialCombined, outputFormat, runtime.jq);
-  }
-  if (!runtime.follow) {
-    return;
-  }
-  console.error(source_default2.gray(`
-Following logs... (Press Ctrl+C to stop)`));
-  const intervalMs = resolveInterval(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, limit));
-  const fallbackSince = baseOptions.since ? undefined : "1m";
-  scheduleFollowPoll(intervalMs, async () => {
-    try {
-      const { combined, latestBySource: followLatest } = await collect(perSourceLatest, pollLimit, fallbackSince);
-      if (combined.length > 0) {
-        const newEntries = combined.filter((entry) => {
-          const previous = perSourceLatest.get(entry.source);
-          return !previous || entry.dt > previous;
-        });
-        if (newEntries.length > 0) {
-          printResults2(newEntries, outputFormat, runtime.jq);
-        }
-      }
-      for (const [source, dt] of followLatest) {
-        const previous = perSourceLatest.get(source);
-        if (!previous || dt > previous) {
-          perSourceLatest.set(source, dt);
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(source_default2.red(`Polling error: ${message}`));
-    }
-  });
-  process.stdin.resume();
 }
 function scheduleFollowPoll(intervalMs, poll) {
   let inFlight = false;
@@ -5904,6 +5778,9 @@ function scheduleFollowPoll(intervalMs, poll) {
     inFlight = true;
     try {
       await poll();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(source_default2.red(`Polling error: ${message}`));
     } finally {
       inFlight = false;
     }
@@ -5919,16 +5796,8 @@ function resolveFormat(format, jqFilter) {
   return "pretty";
 }
 function resolveInterval(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number.parseInt(value, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return 2000;
+  const ms = typeof value === "string" ? Number.parseInt(value, 10) : value;
+  return ms && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_INTERVAL_MS;
 }
 function printResults2(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
@@ -5937,7 +5806,7 @@ function printResults2(entries, format, jqFilter) {
     return;
   }
   try {
-    const result = jqRunner("jq", [jqFilter], {
+    const result = childProcess2.spawnSync("jq", [jqFilter], {
       input: payload,
       encoding: "utf8"
     });
@@ -5971,189 +5840,63 @@ function printResults2(entries, format, jqFilter) {
 }
 
 // src/commands/tail.ts
-import { spawnSync as spawnSync2 } from "node:child_process";
-var jqRunner2 = spawnSync2;
+import * as childProcess3 from "node:child_process";
+var DEFAULT_INTERVAL_MS2 = 2000;
+var MAX_POLL_ROWS2 = 50;
 async function tailLogs2(options) {
   const api = new QueryAPI;
   const config = loadConfig();
-  const {
-    follow,
-    interval,
-    format,
-    jq,
-    sources: multiSourceOption,
-    fields: rawFields,
-    ...remainingOptions
-  } = options;
-  const queryOptions = {
-    ...remainingOptions
-  };
-  if (follow) {
-    queryOptions.hotOnly = true;
-  }
-  const normalizedFields = splitNames(rawFields);
-  if (normalizedFields) {
-    queryOptions.fields = normalizedFields;
-  } else {
-    delete queryOptions.fields;
-  }
-  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
-  const resolvedSource = resolveSourceAlias(queryOptions.source);
-  if (resolvedSource) {
-    queryOptions.source = resolvedSource;
-  }
-  const resolvedSources = new Set;
-  if (resolvedSource) {
-    resolvedSources.add(resolvedSource);
-  }
-  if (multiSourceOption?.length) {
-    for (const candidate of multiSourceOption) {
-      const resolved = resolveSourceAlias(candidate);
-      if (resolved) {
-        resolvedSources.add(resolved);
+  const { follow, interval, format, jq, source, sources = [], fields, ...filters } = options;
+  const outputFormat = resolveFormat2(format, jq);
+  const limit = resolveQueryLimit(filters.limit, config.defaultLimit);
+  const names = [source, ...sources].map(resolveSourceAlias).filter((name) => !!name);
+  const targets = names.length ? [...new Set(names)] : [resolveSourceAlias(config.defaultSource)];
+  const multiple = targets.length > 1;
+  const query = { ...filters, fields: splitNames(fields) };
+  if (follow)
+    query.hotOnly = true;
+  let latest = new Map;
+  async function read(polling) {
+    const rowLimit = polling ? Math.min(MAX_POLL_ROWS2, limit) : limit;
+    const rows = [];
+    const next = new Map(latest);
+    for (const target of targets) {
+      const previous = latest.get(target);
+      const since = previous || query.since || (polling ? "1m" : undefined);
+      const entries = await api.execute({ ...query, source: target, since, limit: rowLimit });
+      if (!entries.length)
+        continue;
+      if (!previous || entries[0].dt > previous)
+        next.set(target, entries[0].dt);
+      for (const entry of entries) {
+        rows.push(multiple ? { ...entry, source: target } : entry);
       }
     }
-  }
-  if (resolvedSources.size === 0) {
-    const defaultSource = resolveSourceAlias(config.defaultSource);
-    if (defaultSource) {
-      resolvedSources.add(defaultSource);
+    if (multiple) {
+      rows.sort((a, b) => a.dt === b.dt ? 0 : a.dt < b.dt ? 1 : -1);
+      rows.length = Math.min(rows.length, rowLimit);
     }
+    const fresh = polling ? rows.filter((row) => {
+      const previous = latest.get(multiple && typeof row.source === "string" ? row.source : targets[0]);
+      return !previous || row.dt > previous;
+    }) : rows;
+    if (fresh.length)
+      printResults3(fresh, outputFormat, jq);
+    latest = next;
   }
   try {
-    if (resolvedSources.size <= 1) {
-      if (resolvedSources.size === 1) {
-        queryOptions.source = [...resolvedSources][0];
-      }
-      if (queryOptions.source === undefined) {
-        queryOptions.source = resolvedSource;
-      }
-      await runSingleSource2(api, queryOptions, { follow, interval, format, jq });
+    await read(false);
+    if (!follow)
       return;
-    }
-    queryOptions.source = undefined;
-    await runMultiSource2(api, queryOptions, { follow, interval, format, jq }, [...resolvedSources]);
+    console.error(source_default2.gray(`
+Following logs... (Press Ctrl+C to stop)`));
+    scheduleFollowPoll2(resolveInterval2(interval), () => read(true));
+    process.stdin.resume();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(source_default2.red(`Tail error: ${message}`));
     process.exit(1);
   }
-}
-async function runSingleSource2(api, options, runtime) {
-  const outputFormat = resolveFormat2(runtime.format, runtime.jq);
-  let lastTimestamp = null;
-  const results = await api.execute(options);
-  if (results.length > 0) {
-    printResults3(results, outputFormat, runtime.jq);
-    lastTimestamp = results[0].dt;
-  }
-  if (!runtime.follow) {
-    return;
-  }
-  console.error(source_default2.gray(`
-Following logs... (Press Ctrl+C to stop)`));
-  const intervalMs = resolveInterval2(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, options.limit ?? 50));
-  const sinceFallback = options.since ?? "1m";
-  scheduleFollowPoll2(intervalMs, async () => {
-    try {
-      const pollOptions = {
-        ...options,
-        limit: pollLimit,
-        since: lastTimestamp || sinceFallback
-      };
-      const newResults = await api.execute(pollOptions);
-      if (newResults.length === 0) {
-        return;
-      }
-      const previousTimestamp = lastTimestamp;
-      const filtered = previousTimestamp ? newResults.filter((entry) => entry.dt > previousTimestamp) : newResults;
-      if (filtered.length === 0) {
-        return;
-      }
-      printResults3(filtered, outputFormat, runtime.jq);
-      lastTimestamp = filtered[0].dt;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(source_default2.red(`Polling error: ${message}`));
-    }
-  });
-  process.stdin.resume();
-}
-async function runMultiSource2(api, baseOptions, runtime, sources) {
-  const outputFormat = resolveFormat2(runtime.format, runtime.jq);
-  const limit = baseOptions.limit ?? 100;
-  const perSourceLatest = new Map;
-  const collect = async (sinceMap, limitOverride, fallbackSince) => {
-    const limitPerSource = Math.max(1, limitOverride ?? limit);
-    const combined = [];
-    const latestBySource = new Map;
-    for (const source of sources) {
-      const perSourceOptions = {
-        ...baseOptions,
-        source,
-        limit: limitPerSource
-      };
-      const sinceCandidate = sinceMap?.get(source) ?? baseOptions.since ?? fallbackSince;
-      perSourceOptions.since = sinceCandidate || undefined;
-      const result = await api.execute(perSourceOptions);
-      if (result.length > 0) {
-        latestBySource.set(source, result[0].dt);
-        for (const entry of result) {
-          combined.push({ ...entry, source });
-        }
-      }
-    }
-    combined.sort((a, b) => {
-      if (a.dt === b.dt) {
-        return 0;
-      }
-      return a.dt < b.dt ? 1 : -1;
-    });
-    return {
-      combined: combined.slice(0, limitPerSource),
-      latestBySource
-    };
-  };
-  const { combined: initialCombined, latestBySource } = await collect();
-  for (const [source, dt] of latestBySource) {
-    perSourceLatest.set(source, dt);
-  }
-  if (initialCombined.length > 0) {
-    printResults3(initialCombined, outputFormat, runtime.jq);
-  }
-  if (!runtime.follow) {
-    return;
-  }
-  console.error(source_default2.gray(`
-Following logs... (Press Ctrl+C to stop)`));
-  const intervalMs = resolveInterval2(runtime.interval);
-  const pollLimit = Math.max(1, Math.min(50, limit));
-  const fallbackSince = baseOptions.since ? undefined : "1m";
-  scheduleFollowPoll2(intervalMs, async () => {
-    try {
-      const { combined, latestBySource: followLatest } = await collect(perSourceLatest, pollLimit, fallbackSince);
-      if (combined.length > 0) {
-        const newEntries = combined.filter((entry) => {
-          const previous = perSourceLatest.get(entry.source);
-          return !previous || entry.dt > previous;
-        });
-        if (newEntries.length > 0) {
-          printResults3(newEntries, outputFormat, runtime.jq);
-        }
-      }
-      for (const [source, dt] of followLatest) {
-        const previous = perSourceLatest.get(source);
-        if (!previous || dt > previous) {
-          perSourceLatest.set(source, dt);
-        }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(source_default2.red(`Polling error: ${message}`));
-    }
-  });
-  process.stdin.resume();
 }
 function scheduleFollowPoll2(intervalMs, poll) {
   let inFlight = false;
@@ -6164,6 +5907,9 @@ function scheduleFollowPoll2(intervalMs, poll) {
     inFlight = true;
     try {
       await poll();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(source_default2.red(`Polling error: ${message}`));
     } finally {
       inFlight = false;
     }
@@ -6179,16 +5925,8 @@ function resolveFormat2(format, jqFilter) {
   return "pretty";
 }
 function resolveInterval2(value) {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-    return value;
-  }
-  if (typeof value === "string") {
-    const parsed = Number.parseInt(value, 10);
-    if (Number.isFinite(parsed) && parsed > 0) {
-      return parsed;
-    }
-  }
-  return 2000;
+  const ms = typeof value === "string" ? Number.parseInt(value, 10) : value;
+  return ms && Number.isFinite(ms) && ms > 0 ? ms : DEFAULT_INTERVAL_MS2;
 }
 function printResults3(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
@@ -6197,7 +5935,7 @@ function printResults3(entries, format, jqFilter) {
     return;
   }
   try {
-    const result = jqRunner2("jq", [jqFilter], {
+    const result = childProcess3.spawnSync("jq", [jqFilter], {
       input: payload,
       encoding: "utf8"
     });
