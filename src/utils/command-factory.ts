@@ -48,7 +48,10 @@ export function registerLogCommand(program: Command, config: LogCommandConfig): 
       typeof commandOptions.opts === "function"
         ? (commandOptions.opts() as Record<string, unknown>)
         : options;
-    const runtime = resolveRuntimeOptions(plainOptions);
+    const runtime = resolveRuntimeOptions({
+      ...plainOptions,
+      limit: command.getOptionValueSource("limit") === "default" ? undefined : plainOptions.limit,
+    });
     const filteredOptions = stripRuntimeOptionProps(plainOptions);
 
     await config.handler({

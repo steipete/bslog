@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { QueryAPI } from "../../api/query";
+import { Command } from "commander";
+import { tailLogs } from "../../commands/tail";
+import { registerLogCommand } from "../../utils/command-factory";
 import { parseGraphQLQuery } from "../../parser/graphql";
 import { saveConfig } from "../../utils/config";
 import { useTestConfig } from "../fixtures/test-config";
@@ -31,6 +34,23 @@ describe("Query Builder Integration", () => {
 
   afterEach(() => {
     mock.restore();
+  });
+
+  it.each([
+    [[], 7],
+    [["--limit", "100"], 100],
+    [["-n", "3"], 3],
+  ] as const)("applies saved limits unless overridden by %p", async (args, expected) => {
+    saveConfig({ defaultSource: "test-source", defaultLimit: 7 });
+    spyOn(console, "log").mockImplementation(() => undefined);
+    const program = new Command();
+    registerLogCommand(program, {
+      name: "tail",
+      description: "test",
+      handler: ({ runtime }) => tailLogs(runtime),
+    });
+    await program.parseAsync(["node", "bslog", "tail", ...args]);
+    expect(lastSql).toContain(` LIMIT ${expected} FORMAT JSONEachRow`);
   });
 
   it("adds JSON output to raw SQL with format functions and trailing comments", async () => {

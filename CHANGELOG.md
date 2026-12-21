@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Honor the saved query limit in tail, errors, warnings, search and trace unless an explicit limit overrides it.
+- Preserve configuration files with a non-object root or invalid query history and let read-only queries continue without saving history.
+
 ## [1.7.1] - 2026-11-15
 
 **Highlights:** Preserve malformed configuration and keep follow polling reliable through slow requests and errors.

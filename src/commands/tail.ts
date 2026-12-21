@@ -4,7 +4,7 @@ import { QueryAPI } from "../api/query";
 import type { LogEntry, QueryOptions } from "../types";
 import { loadConfig, resolveSourceAlias } from "../utils/config";
 import { formatOutput, type OutputFormat } from "../utils/formatter";
-import { DEFAULT_QUERY_LIMIT, normalizeLimitValue } from "../utils/limits";
+import { resolveQueryLimit } from "../utils/limits";
 
 type JqRunner = typeof spawnSync;
 let jqRunner: JqRunner = spawnSync;
@@ -56,8 +56,7 @@ export async function tailLogs(options: TailOptions): Promise<void> {
     delete queryOptions.fields;
   }
 
-  const limit = normalizeLimit(queryOptions.limit);
-  queryOptions.limit = limit;
+  queryOptions.limit = resolveQueryLimit(queryOptions.limit, config.defaultLimit);
 
   const resolvedSource = resolveSourceAlias(queryOptions.source);
   if (resolvedSource) {
@@ -304,10 +303,6 @@ function resolveInterval(value?: number | string): number {
     }
   }
   return 2000;
-}
-
-function normalizeLimit(limit?: number): number {
-  return normalizeLimitValue(limit) ?? DEFAULT_QUERY_LIMIT;
 }
 
 function normalizeFieldsOption(fields?: string | string[]): string[] | undefined {
