@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import { SourcesAPI } from "../api/sources";
-import { formatOutput, type DisplayRow, type OutputFormat } from "../utils/formatter";
+import { formatOutput, type OutputFormat } from "../utils/formatter";
 
 export async function listSources(options: { format?: OutputFormat }): Promise<void> {
   const api = new SourcesAPI();
@@ -25,7 +25,7 @@ export async function listSources(options: { format?: OutputFormat }): Promise<v
         console.log();
       }
     } else {
-      const output = formatOutput(sources as unknown as DisplayRow[], options.format || "json");
+      const output = formatOutput(sources, options.format || "json");
       console.log(output);
     }
   } catch (error: unknown) {
@@ -67,7 +67,7 @@ export async function getSource(name: string, options: { format?: OutputFormat }
         `Updated: ${attributes.updated_at ? new Date(attributes.updated_at).toLocaleString() : "N/A"}`,
       );
     } else {
-      const output = formatOutput([source as unknown as DisplayRow], options.format || "json");
+      const output = formatOutput([source], options.format || "json");
       console.log(output);
     }
   } catch (error: unknown) {

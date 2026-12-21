@@ -12,13 +12,8 @@ function escapeSqlString(value: string): string {
 }
 
 export class QueryAPI {
-  private client: BetterStackClient;
-  private sourcesAPI: SourcesAPI;
-
-  constructor() {
-    this.client = new BetterStackClient();
-    this.sourcesAPI = new SourcesAPI();
-  }
+  private readonly client = new BetterStackClient();
+  private readonly sourcesAPI = new SourcesAPI(this.client);
 
   private buildJsonPath(field: string): string {
     const trimmed = field.trim();
@@ -172,13 +167,11 @@ export class QueryAPI {
       );
     }
 
-    // Get source to find the table name
     const source = await this.sourcesAPI.findByName(sourceName);
     if (!source) {
       throw new Error(`Source not found: ${sourceName}`);
     }
 
-    // Build the SQL query using team_id and table_name from the source
     const tablePrefix = `t${source.attributes.team_id}_${source.attributes.table_name}`;
     const fields =
       options.fields && options.fields.length > 0
@@ -243,12 +236,8 @@ export class QueryAPI {
           continue;
         }
 
-        if (typeof value === "string") {
-          conditions.push(`${accessor} = '${escapeSqlString(value)}'`);
-        } else {
-          const serialized = typeof value === "object" ? JSON.stringify(value) : String(value);
-          conditions.push(`${accessor} = '${escapeSqlString(serialized)}'`);
-        }
+        const serialized = typeof value === "object" ? JSON.stringify(value) : String(value);
+        conditions.push(`${accessor} = '${escapeSqlString(serialized)}'`);
       }
     }
 
@@ -270,12 +259,8 @@ export class QueryAPI {
       }
     }
 
-    // Add ORDER BY and LIMIT
-    sql += " ORDER BY dt DESC";
-    sql += ` LIMIT ${resolveQueryLimit(options.limit, config.defaultLimit)}`;
-    sql += " FORMAT JSONEachRow";
-
-    return sql;
+    const limit = resolveQueryLimit(options.limit, config.defaultLimit);
+    return `${sql} ORDER BY dt DESC LIMIT ${limit} FORMAT JSONEachRow`;
   }
 
   private buildFieldSelection(fields: string[]): string {
@@ -302,7 +287,6 @@ export class QueryAPI {
   async execute(options: QueryOptions): Promise<LogEntry[]> {
     const sql = await this.buildQuery(options);
 
-    // Only show SQL query in verbose mode
     if (options.verbose) {
       console.error(`Executing query: ${sql}`);
     }

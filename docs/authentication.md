@@ -26,7 +26,7 @@ export BETTERSTACK_QUERY_USERNAME="your-query-username"
 export BETTERSTACK_QUERY_PASSWORD="your-query-password"
 ```
 
-These credentials are required for `tail`, `errors`, `warnings`, `search`, `trace`, `query`, and `sql`.
+These credentials are required for `tail`, `errors`, `warnings`, `search`, `trace`, `query`, and `sql`. Set both environment variables before running the command. The CLI has no username or password flags.
 
 Keep credentials in your shell environment or a secret manager. bslog reads a `.env` file from the current directory for local development, but credentials should not be committed to the repository. The config file at `~/.bslog/config.json` stores non-secret defaults only.
 

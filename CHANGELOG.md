@@ -4,6 +4,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Correct the Query API authentication error so it only suggests supported ways to set credentials.
 - Honor the saved query limit in tail, errors, warnings, search and trace unless an explicit limit overrides it.
 - Preserve configuration files with a non-object root or invalid query history and let read-only queries continue without saving history.
 
