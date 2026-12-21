@@ -1,66 +1,36 @@
-import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { QueryAPI } from "../../api/query";
 import { parseGraphQLQuery } from "../../parser/graphql";
-
-// Mock the sources API
-mock.module("../../api/sources", () => ({
-  SourcesAPI: class {
-    findByName(name: string) {
-      if (name === "test-source") {
-        return {
-          id: "123456",
-          attributes: {
-            name: "test-source",
-            platform: "javascript",
-            team_id: 123456,
-            table_name: "test_source",
-          },
-        };
-      }
-      return null;
-    }
-  },
-}));
-
-// Mock the config
-const mockConfig = {
-  defaultSource: "test-source",
-  defaultLimit: 100,
-  outputFormat: "json",
-  defaultLogLevel: "all" as string,
-};
-
-mock.module("../../utils/config", () => ({
-  loadConfig: () => mockConfig,
-  getApiToken: () => "test-token",
-  getQueryCredentials: () => ({ username: "test-user", password: "test-pass" }),
-  saveConfig: () => undefined,
-  updateConfig: () => undefined,
-  addToHistory: () => undefined,
-  resolveSourceAlias: (source?: string) => source, // Pass through for tests
-}));
-
-// Mock the client
-let lastSql = "";
-mock.module("../../api/client", () => ({
-  BetterStackClient: class {
-    query(sql: string) {
-      lastSql = sql;
-      return Promise.resolve([{ dt: "2024-01-15", level: "info", message: "test" }]);
-    }
-  },
-}));
+import { saveConfig } from "../../utils/config";
+import { useTestConfig } from "../fixtures/test-config";
 
 describe("Query Builder Integration", () => {
+  useTestConfig();
   let queryAPI: QueryAPI;
-
-  afterAll(() => {
-    mock.restore();
-  });
+  let lastSql: string;
 
   beforeEach(() => {
+    lastSql = "";
+    saveConfig({ defaultSource: "test-source", defaultLimit: 100 });
+    const http: { fetch: (...args: Parameters<typeof fetch>) => Promise<Response> } = globalThis;
+    spyOn(http, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).startsWith("https://telemetry.betterstack.com/api/v1/sources?")) {
+        return Response.json({
+          data: ["test-source", "sweetistics-dev"].map((name) => ({
+            attributes: { name, team_id: 123456, table_name: name.replace("-", "_") },
+          })),
+        });
+      }
+      expect(String(url)).toBe("https://query.invalid");
+      expect(init?.method).toBe("POST");
+      lastSql = String(init?.body);
+      return Response.json({ dt: "2024-01-15", raw: "{}" });
+    });
     queryAPI = new QueryAPI();
-    mockConfig.defaultLogLevel = "all";
+  });
+
+  afterEach(() => {
+    mock.restore();
   });
 
   it("adds JSON output to raw SQL with format functions and trailing comments", async () => {
@@ -162,7 +132,7 @@ describe("Query Builder Integration", () => {
     });
 
     it("should use config default log level when none is provided", async () => {
-      mockConfig.defaultLogLevel = "debug";
+      saveConfig({ defaultLogLevel: "debug" });
 
       const sql = await queryAPI.buildQuery({
         source: "test-source",
@@ -173,7 +143,7 @@ describe("Query Builder Integration", () => {
     });
 
     it("should allow explicit level to override config default", async () => {
-      mockConfig.defaultLogLevel = "debug";
+      saveConfig({ defaultLogLevel: "debug" });
 
       const sql = await queryAPI.buildQuery({
         source: "test-source",
@@ -427,18 +397,8 @@ describe("Query Builder Integration", () => {
     });
 
     it("should throw error when no source is specified and no default", async () => {
-      // Override mock to return no default source
-      mock.module("../../utils/config", () => ({
-        loadConfig: () => ({
-          defaultLimit: 100,
-          outputFormat: "json",
-        }),
-        getApiToken: () => "test-token",
-      }));
-
-      const api = new QueryAPI();
-
-      await expect(api.buildQuery({})).rejects.toThrow("No source specified");
+      saveConfig({});
+      await expect(queryAPI.buildQuery({})).rejects.toThrow("No source specified");
     });
 
     it("should handle source names with hyphens", async () => {
@@ -527,37 +487,8 @@ describe("Query Builder Integration", () => {
     });
   });
 
-  describe("source alias resolution", () => {
-    beforeEach(() => {
-      // Override the mock to test source alias resolution
-      mock.module("../../utils/config", () => ({
-        loadConfig: () => ({
-          defaultSource: "test-source",
-          defaultLimit: 100,
-          outputFormat: "json",
-        }),
-        getApiToken: () => "test-token",
-        getQueryCredentials: () => ({ username: "test-user", password: "test-pass" }),
-        saveConfig: () => undefined,
-        updateConfig: () => undefined,
-        addToHistory: () => undefined,
-        resolveSourceAlias: (source?: string) => {
-          const aliases: Record<string, string> = {
-            dev: "test-source",
-            prod: "test-source",
-          };
-          return source ? aliases[source.toLowerCase()] || source : source;
-        },
-      }));
-    });
-
-    it("should resolve source aliases in buildQuery", async () => {
-      const sql = await queryAPI.buildQuery({
-        source: "dev",
-        limit: 10,
-      });
-
-      expect(sql).toContain("t123456_test_source_logs");
-    });
+  it("resolves source aliases before looking up the table", async () => {
+    const sql = await queryAPI.buildQuery({ source: "dev" });
+    expect(sql).toContain("t123456_sweetistics_dev_logs");
   });
 });
