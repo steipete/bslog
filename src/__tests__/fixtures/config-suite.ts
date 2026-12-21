@@ -1,33 +1,26 @@
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  describe,
-  expect,
-  it,
-  mock,
-  spyOn,
-} from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { showConfig } from "../../commands/config";
 import {
   addToHistory,
   DEFAULT_QUERY_BASE_URL,
+  getApiToken,
+  getQueryCredentials,
+  resolveSourceAlias,
   getConfigDir,
   getConfigFile,
   loadConfig,
   saveConfig,
   updateConfig,
 } from "../../utils/config";
+import { useTestConfig } from "./test-config";
 
 describe("Config Utilities", () => {
   let CONFIG_DIR: string;
   let CONFIG_FILE: string;
-  let originalConfigDir: string | undefined;
+  useTestConfig();
   const homeConfigDir = join(homedir(), ".bslog");
   const protectedDirs = [homeConfigDir, process.env.BSLOG_CONFIG_DIR].filter((dir): dir is string =>
     Boolean(dir),
@@ -67,22 +60,10 @@ describe("Config Utilities", () => {
   });
 
   beforeEach(() => {
-    originalConfigDir = process.env.BSLOG_CONFIG_DIR;
-    CONFIG_DIR = mkdtempSync(join(tmpdir(), "bslog-test-"));
-    CONFIG_FILE = join(CONFIG_DIR, "config.json");
-    process.env.BSLOG_CONFIG_DIR = CONFIG_DIR;
-  });
-
-  afterEach(() => {
-    try {
-      rmSync(CONFIG_DIR, { recursive: true, force: true });
-    } finally {
-      if (originalConfigDir === undefined) {
-        delete process.env.BSLOG_CONFIG_DIR;
-      } else {
-        process.env.BSLOG_CONFIG_DIR = originalConfigDir;
-      }
-    }
+    const dir = process.env.BSLOG_CONFIG_DIR;
+    if (!dir || protectedDirs.includes(dir)) throw new Error("Missing disposable config directory");
+    CONFIG_DIR = dir;
+    CONFIG_FILE = join(dir, "config.json");
   });
 
   describe("config path isolation", () => {
@@ -124,11 +105,6 @@ describe("Config Utilities", () => {
 
   describe("loadConfig", () => {
     it("should return default config when file does not exist", () => {
-      // Ensure config doesn't exist
-      if (existsSync(CONFIG_FILE)) {
-        rmSync(CONFIG_FILE);
-      }
-
       const config = loadConfig();
 
       expect(config.defaultLimit).toBe(100);
@@ -162,10 +138,7 @@ describe("Config Utilities", () => {
 
   describe("saveConfig", () => {
     it("should create config directory if it does not exist", () => {
-      // Remove directory if it exists
-      if (existsSync(CONFIG_DIR)) {
-        rmSync(CONFIG_DIR, { recursive: true });
-      }
+      fs.rmSync(CONFIG_DIR, { recursive: true });
 
       const config = {
         defaultLimit: 150,
@@ -174,8 +147,8 @@ describe("Config Utilities", () => {
 
       saveConfig(config);
 
-      expect(existsSync(CONFIG_DIR)).toBe(true);
-      expect(existsSync(CONFIG_FILE)).toBe(true);
+      expect(fs.existsSync(CONFIG_DIR)).toBe(true);
+      expect(fs.existsSync(CONFIG_FILE)).toBe(true);
     });
 
     it("should save config as formatted JSON", () => {
@@ -187,7 +160,7 @@ describe("Config Utilities", () => {
 
       saveConfig(config);
 
-      const content = require("node:fs").readFileSync(CONFIG_FILE, "utf-8");
+      const content = fs.readFileSync(CONFIG_FILE, "utf-8");
       const parsed = JSON.parse(content);
 
       expect(parsed.defaultSource).toBe("production");
@@ -324,95 +297,26 @@ describe("Config Utilities", () => {
     });
   });
 
-  describe("getApiToken", () => {
-    it("should throw error when BETTERSTACK_API_TOKEN is not set", async () => {
-      const originalToken = process.env.BETTERSTACK_API_TOKEN;
+  describe("API credentials", () => {
+    it("rejects a missing Telemetry token", () => {
       delete process.env.BETTERSTACK_API_TOKEN;
-
-      // Dynamic import to reset module cache
-      const { getApiToken } = await import("../../utils/config");
-
-      expect(() => getApiToken()).toThrow("BETTERSTACK_API_TOKEN environment variable is not set");
-
-      // Restore original token if it existed
-      if (originalToken) {
-        process.env.BETTERSTACK_API_TOKEN = originalToken;
-      }
+      expect(getApiToken).toThrow("BETTERSTACK_API_TOKEN environment variable is not set");
     });
 
-    it("should return token when environment variable is set", async () => {
-      const testToken = "test_token_123";
-      process.env.BETTERSTACK_API_TOKEN = testToken;
-
-      const { getApiToken } = await import("../../utils/config");
-
-      expect(getApiToken()).toBe(testToken);
+    it("reads the token and both Query API settings from the environment", () => {
+      expect(getApiToken()).toBe("test-token");
+      expect(getQueryCredentials()).toEqual({ username: "test-user", password: "test-pass" });
     });
-  });
 
-  describe("getQueryCredentials", () => {
-    it("should return empty object when credentials are not set", () => {
-      const originalUsername = process.env.BETTERSTACK_QUERY_USERNAME;
-      const originalPassword = process.env.BETTERSTACK_QUERY_PASSWORD;
-
+    it("reports missing and partial query credentials", () => {
+      delete process.env.BETTERSTACK_QUERY_PASSWORD;
+      expect(getQueryCredentials()).toEqual({ username: "test-user", password: undefined });
       delete process.env.BETTERSTACK_QUERY_USERNAME;
-      delete process.env.BETTERSTACK_QUERY_PASSWORD;
-
-      const { getQueryCredentials } = require("../../utils/config");
-      const creds = getQueryCredentials();
-
-      expect(creds.username).toBeUndefined();
-      expect(creds.password).toBeUndefined();
-
-      // Restore original values
-      if (originalUsername) {
-        process.env.BETTERSTACK_QUERY_USERNAME = originalUsername;
-      }
-      if (originalPassword) {
-        process.env.BETTERSTACK_QUERY_PASSWORD = originalPassword;
-      }
-    });
-
-    it("should return credentials when environment variables are set", () => {
-      const testUsername = "test_user";
-      const testPassword = "test_pass";
-
-      process.env.BETTERSTACK_QUERY_USERNAME = testUsername;
-      process.env.BETTERSTACK_QUERY_PASSWORD = testPassword;
-
-      const { getQueryCredentials } = require("../../utils/config");
-      const creds = getQueryCredentials();
-
-      expect(creds.username).toBe(testUsername);
-      expect(creds.password).toBe(testPassword);
-    });
-
-    it("should return partial credentials if only one is set", () => {
-      const originalUsername = process.env.BETTERSTACK_QUERY_USERNAME;
-      const originalPassword = process.env.BETTERSTACK_QUERY_PASSWORD;
-
-      process.env.BETTERSTACK_QUERY_USERNAME = "test_user";
-      delete process.env.BETTERSTACK_QUERY_PASSWORD;
-
-      const { getQueryCredentials } = require("../../utils/config");
-      const creds = getQueryCredentials();
-
-      expect(creds.username).toBe("test_user");
-      expect(creds.password).toBeUndefined();
-
-      // Restore original values
-      if (originalUsername) {
-        process.env.BETTERSTACK_QUERY_USERNAME = originalUsername;
-      }
-      if (originalPassword) {
-        process.env.BETTERSTACK_QUERY_PASSWORD = originalPassword;
-      }
+      expect(getQueryCredentials()).toEqual({ username: undefined, password: undefined });
     });
   });
 
   describe("resolveSourceAlias", () => {
-    const { resolveSourceAlias } = require("../../utils/config");
-
     it("should resolve common aliases", () => {
       expect(resolveSourceAlias("dev")).toBe("sweetistics-dev");
       expect(resolveSourceAlias("development")).toBe("sweetistics-dev");
@@ -445,61 +349,34 @@ describe("Config Utilities", () => {
   });
 
   describe("showConfig", () => {
-    const originalLog = console.log;
-    const originalError = console.error;
-    let logSpy: ReturnType<typeof mock>;
-    let errorSpy: ReturnType<typeof mock>;
+    const sampleConfig = {
+      defaultSource: "api-prod",
+      defaultLimit: 250,
+      outputFormat: "pretty" as const,
+      queryHistory: ["{ logs(limit: 10) { * } }"],
+      savedQueries: { recentErrors: '{ logs(level: "error", limit: 20) { dt } }' },
+    };
 
-    beforeEach(() => {
-      logSpy = mock(() => undefined);
-      errorSpy = mock(() => undefined);
-      console.log = logSpy as unknown as typeof console.log;
-      console.error = errorSpy as unknown as typeof console.error;
-    });
-
-    afterEach(() => {
-      console.log = originalLog;
-      console.error = originalError;
-    });
-
-    it("should output JSON when requested", () => {
-      const sampleConfig = {
-        defaultSource: "api-prod",
-        defaultLimit: 250,
-        outputFormat: "pretty" as const,
-        queryHistory: ["{ logs(limit: 10) { * } }"],
-        savedQueries: { recentErrors: '{ logs(level: "error", limit: 20) { dt } }' },
-      };
-
-      saveConfig(sampleConfig);
-      showConfig({ format: "json" });
-
-      expect(logSpy.mock.calls.length).toBe(1);
-      const payload = JSON.parse(logSpy.mock.calls[0][0] as string);
-
-      expect(payload.defaultSource).toBe("api-prod");
-      expect(payload.defaultLimit).toBe(250);
-      expect(payload.outputFormat).toBe("pretty");
-      expect(payload.queryBaseUrl).toBe(DEFAULT_QUERY_BASE_URL);
-      expect(payload.savedQueries.recentErrors).toContain("limit: 20");
-      expect(payload.queryHistory).toEqual(sampleConfig.queryHistory);
-      expect(errorSpy.mock.calls.length).toBe(0);
-    });
-
-    it("should include custom queryBaseUrl in JSON output", () => {
-      const sampleConfig = {
-        defaultLimit: 100,
-        outputFormat: "json" as const,
-        queryBaseUrl: "https://us-east-1-connect.betterstackdata.com",
-      };
-
-      saveConfig(sampleConfig);
-      showConfig({ format: "json" });
-
-      expect(logSpy.mock.calls.length).toBe(1);
-      const payload = JSON.parse(logSpy.mock.calls[0][0] as string);
-
-      expect(payload.queryBaseUrl).toBe("https://us-east-1-connect.betterstackdata.com");
-    });
+    it.each([undefined, "https://us-east-1-connect.betterstackdata.com"])(
+      "includes the query endpoint in JSON with override %p",
+      (queryBaseUrl) => {
+        const log = spyOn(console, "log").mockImplementation(() => undefined);
+        const error = spyOn(console, "error").mockImplementation(() => undefined);
+        try {
+          saveConfig({ ...sampleConfig, queryBaseUrl });
+          showConfig({ format: "json" });
+          expect(log).toHaveBeenCalledTimes(1);
+          expect(JSON.parse(String(log.mock.calls[0][0]))).toEqual({
+            ...sampleConfig,
+            defaultLogLevel: "all",
+            queryBaseUrl: queryBaseUrl ?? DEFAULT_QUERY_BASE_URL,
+          });
+          expect(error).not.toHaveBeenCalled();
+        } finally {
+          log.mockRestore();
+          error.mockRestore();
+        }
+      },
+    );
   });
 });

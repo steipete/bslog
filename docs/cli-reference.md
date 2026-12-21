@@ -38,7 +38,7 @@ This page collects bslog's command and option reference. Run `bslog <command> --
 
 Normal log commands query both Better Stack hot and archived storage, so they include archived matches. `--limit` still caps the rows returned. Use `--hot-only` for low-latency reads where archived results are not needed. `tail --follow` is always hot-only because it polls for new entries.
 
-`tail` additionally accepts `--level`, `--subsystem`, `--follow`, and `--interval`. `search` also accepts `--level`. The GraphQL-inspired `query` command also accepts `--hot-only`.
+`tail` additionally accepts `--level`, `--subsystem`, `--follow`, and `--interval`. `search` also accepts `--level`. The GraphQL-inspired `query` command accepts `-s, --source`, `-f, --format`, `--hot-only`, and `-v, --verbose`. For `sql`, `-f` selects the display format. For `tail`, `-f` means follow.
 
 Values passed through `--where` recognize booleans, numbers, `null`, quoted strings, and JSON object or array values. Repeat the option to combine equality predicates:
 
@@ -103,7 +103,7 @@ Relative values are calculated from the current time. ClickHouse-style timestamp
 
 When `--jq` is present, bslog selects JSON automatically. If `jq` is unavailable or exits unsuccessfully, bslog reports the error and prints the unfiltered JSON.
 
-Multiple-source commands query each source, merge rows in descending `dt` order, add a `source` field, and apply the requested overall limit. Follow mode polls each source independently.
+Multiple-source commands query each source, merge rows in descending `dt` order, add a `source` field, and apply the requested overall limit. Follow mode tracks each source separately and skips overlapping polls. It can miss rows with identical timestamps or large bursts. See [how polling works](spec.md#multiple-sources-and-follow-mode).
 
 ## Configuration
 

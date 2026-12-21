@@ -39,11 +39,9 @@ Thumbs.db
 coverage/
 .nyc_output/
 
-# Package manager lock files (we use pnpm)
+# Other package managers and the old binary Bun lockfile
 package-lock.json
 yarn.lock
-
-# Bun
 bun.lockb
 
 # Temporary files

@@ -1,8 +1,8 @@
-# bslog 🔎 — Better Stack logs, without the SQL detour
+# bslog
 
 [![CI](https://img.shields.io/github/actions/workflow/status/steipete/bslog/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/steipete/bslog/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/@steipete/bslog?style=flat-square)](https://www.npmjs.com/package/@steipete/bslog)
-[![Bun](https://img.shields.io/badge/Bun-%E2%89%A51.0-000000?style=flat-square&logo=bun)](https://bun.sh)
+[![Bun](https://img.shields.io/badge/Bun-1.5.0-000000?style=flat-square&logo=bun)](https://bun.sh)
 [![License](https://img.shields.io/github/license/steipete/bslog?style=flat-square)](LICENSE)
 
 bslog is a command-line client for querying [Better Stack](https://betterstack.com) logs. It provides direct commands for common searches, a GraphQL-inspired query syntax for structured filtering, and raw ClickHouse SQL when needed.
@@ -14,19 +14,23 @@ bslog search "timeout" my-app-production --where service=api --format json
 
 ## Install
 
-Install the published package with npm:
+The `bslog` executable starts Bun. Use a current [Bun](https://bun.sh) runtime, then install with npm or Bun.
 
 ```sh
 npm install --global @steipete/bslog
 ```
 
-Or use Bun:
-
 ```sh
 bun add --global @steipete/bslog
 ```
 
-The source build and development workflow require Bun 1.0 or newer.
+If an early Bun 1.0 release reports a missing `stripVTControlCharacters` import, upgrade Bun. The packaged CLI starts on Bun 1.0.4.
+
+With Node.js 24 and the global npm install, you can also run the entrypoint directly.
+
+```sh
+node "$(npm root --global)/@steipete/bslog/dist/index.js" --help
+```
 
 ## Quick start
 
@@ -49,8 +53,6 @@ Structured queries need both credential types because bslog resolves source name
 
 ## Everyday queries
 
-The direct commands cover the usual debugging loop:
-
 ```sh
 bslog errors my-app-production --since 1h
 bslog warnings my-app-production --until 2026-08-02T12:00:00Z
@@ -65,8 +67,6 @@ Output is available as `pretty`, `json`, `table`, or `csv`. A `--jq` filter swit
 Normal queries search both hot and archived storage, so bounded historical searches include archived matches. `--limit` still caps the rows returned. Use `--hot-only` when low latency matters more than archived results. `tail --follow` is always hot-only because it polls for new entries.
 
 ## Structured queries
-
-Use the GraphQL-inspired syntax when the query shape is easier to express in one value:
 
 ```sh
 bslog query "{ logs(level: 'error', since: '1h', limit: 50) { dt, message, requestId } }" --source my-app-production
@@ -85,33 +85,30 @@ bslog tail --sources api-production,worker-production --since 30m
 bslog trace req-123 --sources api-production,worker-production
 ```
 
-Follow mode polls each source independently. `trace` applies the request ID as a `requestId` structured-field filter.
+Follow mode tracks a timestamp for each source. It can miss rows during bursts or when entries share a timestamp. `trace` applies the request ID as a `requestId` structured-field filter.
 
 ## Configuration
 
-bslog stores non-secret settings in `~/.bslog/config.json` by default. Set `BSLOG_CONFIG_DIR` to a non-empty directory path to store `config.json` elsewhere. You can set a default source, query limit, output format, log level, or regional Query API URL with `bslog config`; credentials remain in environment variables.
+bslog stores non-secret settings in `~/.bslog/config.json` by default. Set `BSLOG_CONFIG_DIR` to a non-empty directory path to store `config.json` elsewhere. Use `bslog config` to set a default source, query limit, log level, or regional Query API URL. To choose the display format, pass `--format` to the command. Credentials are read from environment variables.
 
 Back up and repair an invalid `config.json` before changing settings. The file must contain a JSON object. If present, `queryHistory` must be an array of strings. Queries can still run when history cannot be saved, and bslog leaves the damaged file untouched.
 
 See the [CLI reference](docs/cli-reference.md) for every command, shared option, configuration key, time format, output mode, and built-in source alias.
 
-## Community
-
-Use [GitHub Issues](https://github.com/steipete/bslog/issues) for bugs, questions, and major-change proposals; pull requests are welcome. bslog is made by [Peter Steinberger](https://github.com/steipete), built with [Bun](https://bun.sh), uses Better Stack's APIs, and takes its query shape from GraphQL.
-
 ## Development
+
+Use Bun 1.5.0, the version pinned in `package.json` and CI. See [how queries run](docs/spec.md) for the source layout and polling semantics.
 
 ```sh
 bun install --frozen-lockfile
 bun run ci
-bun run build:npm
 ```
 
-`bun run ci` checks formatting, linting, types, tests, and the npm bundle. The standalone Bun binary is built with `bun run build`.
+`bun run ci` checks formatting, linting, types, tests, and the npm bundle. Run `bun run build` to create a standalone executable at `dist/bslog` for your platform.
 
-Commit the regenerated `dist/index.js` when source or build-tool changes affect the npm bundle. GitHub CI rebuilds it and verifies that the entrypoint is tracked and matches the committed version. This check covers the npm bundle only; the standalone binary is built separately.
+Commit the regenerated `dist/index.js` when source or build-tool changes affect the npm bundle. GitHub CI rebuilds it and verifies that the entrypoint is tracked and matches the committed version. The standalone executable is a local build artifact.
 
-Config tests run in a subprocess with a disposable home and a fresh `BSLOG_CONFIG_DIR` for each test. The regression wrapper checks that the default home config and inherited config directory remain untouched, without inspecting the developer's real files. Run it alone with `bun test src/__tests__/unit/config.test.ts`; plain `bun test` also includes it.
+Run the config isolation tests with `bun test src/__tests__/unit/config.test.ts`. They use disposable home and configuration directories.
 
 ## License
 
