@@ -1,4 +1,4 @@
-export interface Source {
+export type Source = {
   id: string;
   type: string;
   attributes: {
@@ -13,7 +13,7 @@ export interface Source {
     messages_count: number;
     bytes_count: number;
   };
-}
+};
 
 export interface LogEntry {
   dt: string;

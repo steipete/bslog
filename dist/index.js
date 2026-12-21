@@ -4830,65 +4830,31 @@ function toClickHouseDateTime(date) {
 
 // src/api/client.ts
 var TELEMETRY_BASE_URL = "https://telemetry.betterstack.com/api/v1";
+var DEFAULT_TIMEOUT_MS = 30000;
 function resolveQueryBaseUrl(config = loadConfig()) {
   return process.env.BSLOG_QUERY_HOST || config.queryBaseUrl || DEFAULT_QUERY_BASE_URL;
 }
-var DEFAULT_TIMEOUT_MS = 30000;
 
 class BetterStackClient {
-  token;
-  constructor() {
-    this.token = getApiToken();
-  }
-  async request(url, options = {}) {
-    const { timeoutMs, signal: providedSignal, headers: providedHeaders, ...rest } = options;
-    const headers = {
-      Authorization: `Bearer ${this.token}`,
-      "Content-Type": "application/json",
-      ...providedHeaders
-    };
-    const { signal, dispose } = createRequestSignal(providedSignal, timeoutMs);
-    try {
-      const response = await fetch(url, {
-        ...rest,
-        headers,
-        signal
-      });
-      if (!response.ok) {
-        const error = await response.text();
-        throw new Error(`API request failed: ${response.status} - ${error}`);
-      }
-      return response.json();
-    } finally {
-      dispose();
+  token = getApiToken();
+  async telemetry(path) {
+    const response = await fetch(`${TELEMETRY_BASE_URL}${path}`, {
+      headers: { Authorization: `Bearer ${this.token}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
+    });
+    if (!response.ok) {
+      throw new Error(`API request failed: ${response.status} - ${await response.text()}`);
     }
-  }
-  telemetry(path, options = {}) {
-    const url = `${TELEMETRY_BASE_URL}${path}`;
-    return this.request(url, options);
+    return response.json();
   }
   async query(sql, username, password) {
-    const headers = {
-      "Content-Type": "text/plain"
-    };
-    if (username && password) {
-      const auth = Buffer.from(`${username}:${password}`).toString("base64");
-      headers.Authorization = `Basic ${auth}`;
-    } else {
-      headers.Authorization = `Bearer ${this.token}`;
-    }
-    const { signal, dispose } = createRequestSignal(undefined, DEFAULT_TIMEOUT_MS);
-    let response;
-    try {
-      response = await fetch(resolveQueryBaseUrl(), {
-        method: "POST",
-        headers,
-        body: sql,
-        signal
-      });
-    } finally {
-      dispose();
-    }
+    const authorization = username && password ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` : `Bearer ${this.token}`;
+    const response = await fetch(resolveQueryBaseUrl(), {
+      method: "POST",
+      headers: { "Content-Type": "text/plain", Authorization: authorization },
+      body: sql,
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS)
+    });
     if (!response.ok) {
       const error = await response.text();
       if (response.status === 400 && error.includes("Malformed token")) {
@@ -4930,10 +4896,7 @@ class BetterStackClient {
 
 ` + `Then set them as environment variables:
 ` + `export BETTERSTACK_QUERY_USERNAME="your_username"
-` + `export BETTERSTACK_QUERY_PASSWORD="your_password"
-
-` + `Or pass them directly:
-` + `bslog tail --username "user" --password "pass"`);
+` + `export BETTERSTACK_QUERY_PASSWORD="your_password"`);
         }
         throw new Error(`Authentication failed. Please check your Query API credentials.`);
       }
@@ -4958,73 +4921,26 @@ class BetterStackClient {
     return rows;
   }
 }
-function createRequestSignal(existing, timeoutMs) {
-  if (existing) {
-    return {
-      signal: existing,
-      dispose: () => {}
-    };
-  }
-  const timeout = timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (typeof AbortSignal !== "undefined") {
-    const abortSignalWithTimeout = AbortSignal.timeout;
-    if (typeof abortSignalWithTimeout === "function") {
-      return {
-        signal: abortSignalWithTimeout(timeout),
-        dispose: () => {}
-      };
-    }
-  }
-  const controller = new AbortController;
-  const timer = setTimeout(() => {
-    controller.abort();
-  }, timeout);
-  if (typeof timer === "object" && typeof timer.unref === "function") {
-    timer.unref();
-  }
-  return {
-    signal: controller.signal,
-    dispose: () => clearTimeout(timer)
-  };
-}
 
 // src/api/sources.ts
 class SourcesAPI {
   client;
-  constructor() {
-    this.client = new BetterStackClient;
-  }
-  list(page = 1, perPage = 50) {
-    const params = new URLSearchParams({
-      page: page.toString(),
-      per_page: perPage.toString()
-    });
-    return this.client.telemetry(`/sources?${params}`);
+  constructor(client = new BetterStackClient) {
+    this.client = client;
   }
   async listAll() {
     const sources = [];
-    let page = 1;
-    let hasMore = true;
-    while (hasMore) {
-      const response = await this.list(page, 50);
-      sources.push(...response.data);
-      if (response.pagination) {
-        const { total, page: currentPage, per_page } = response.pagination;
-        hasMore = currentPage * per_page < total;
-        page++;
-      } else {
-        hasMore = false;
-      }
+    for (let page = 1;; page++) {
+      const { data, pagination } = await this.client.telemetry(`/sources?page=${page}&per_page=50`);
+      sources.push(...data);
+      const hasMore = pagination && pagination.page * pagination.per_page < pagination.total;
+      if (!hasMore)
+        return sources;
     }
-    return sources;
-  }
-  async get(sourceId) {
-    const response = await this.client.telemetry(`/sources/${sourceId}`);
-    return response.data;
   }
   async findByName(name) {
     const sources = await this.listAll();
-    return sources.find((s) => s.attributes.name === name) || null;
+    return sources.find((source) => source.attributes.name === name) ?? null;
   }
 }
 
@@ -5035,12 +4951,8 @@ function escapeSqlString(value) {
 }
 
 class QueryAPI {
-  client;
-  sourcesAPI;
-  constructor() {
-    this.client = new BetterStackClient;
-    this.sourcesAPI = new SourcesAPI;
-  }
+  client = new BetterStackClient;
+  sourcesAPI = new SourcesAPI(this.client);
   buildJsonPath(field) {
     const trimmed = field.trim();
     if (trimmed.startsWith("$")) {
@@ -5205,12 +5117,8 @@ class QueryAPI {
           conditions.push(`${accessor} IS NULL`);
           continue;
         }
-        if (typeof value === "string") {
-          conditions.push(`${accessor} = '${escapeSqlString(value)}'`);
-        } else {
-          const serialized = typeof value === "object" ? JSON.stringify(value) : String(value);
-          conditions.push(`${accessor} = '${escapeSqlString(serialized)}'`);
-        }
+        const serialized = typeof value === "object" ? JSON.stringify(value) : String(value);
+        conditions.push(`${accessor} = '${escapeSqlString(serialized)}'`);
       }
     }
     let sql;
@@ -5228,10 +5136,8 @@ class QueryAPI {
         sql += ` WHERE ${conditions.join(" AND ")}`;
       }
     }
-    sql += " ORDER BY dt DESC";
-    sql += ` LIMIT ${resolveQueryLimit(options.limit, config.defaultLimit)}`;
-    sql += " FORMAT JSONEachRow";
-    return sql;
+    const limit = resolveQueryLimit(options.limit, config.defaultLimit);
+    return `${sql} ORDER BY dt DESC LIMIT ${limit} FORMAT JSONEachRow`;
   }
   buildFieldSelection(fields) {
     const selections = ["dt"];
@@ -5693,25 +5599,18 @@ function parseRaw(raw) {
 }
 
 // src/commands/query.ts
-async function runQuery(queryStr, options) {
+function printResults(results, format) {
+  console.log(formatOutput(results, format));
+  console.error(results.length ? source_default2.gray(`
+${results.length} results returned`) : source_default2.yellow(`
+No results found`));
+}
+async function runQuery(query, options) {
   const api = new QueryAPI;
   try {
-    const queryOptions = parseGraphQLQuery(queryStr);
-    const finalOptions = {
-      ...queryOptions,
-      ...options
-    };
-    addToHistory(queryStr);
-    const results = await api.execute(finalOptions);
-    const output = formatOutput(results, options.format || "pretty");
-    console.log(output);
-    if (results.length === 0) {
-      console.error(source_default2.yellow(`
-No results found`));
-    } else {
-      console.error(source_default2.gray(`
-${results.length} results returned`));
-    }
+    const parsed = parseGraphQLQuery(query);
+    addToHistory(query);
+    printResults(await api.execute({ ...parsed, ...options }), options.format || "pretty");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(source_default2.red(`Query error: ${message}`));
@@ -5722,16 +5621,7 @@ async function runSql(sql, options) {
   const api = new QueryAPI;
   try {
     addToHistory(`SQL: ${sql}`);
-    const results = await api.executeSql(sql);
-    const output = formatOutput(results, options.format || "json");
-    console.log(output);
-    if (results.length === 0) {
-      console.error(source_default2.yellow(`
-No results found`));
-    } else {
-      console.error(source_default2.gray(`
-${results.length} results returned`));
-    }
+    printResults(await api.executeSql(sql), options.format || "json");
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(source_default2.red(`SQL error: ${message}`));
@@ -5894,7 +5784,7 @@ async function runSingleSource(api, options, runtime) {
   let lastTimestamp = null;
   const results = await api.execute(options);
   if (results.length > 0) {
-    printResults(results, outputFormat, runtime.jq);
+    printResults2(results, outputFormat, runtime.jq);
     lastTimestamp = results[0].dt;
   }
   if (!runtime.follow) {
@@ -5921,7 +5811,7 @@ Following logs... (Press Ctrl+C to stop)`));
       if (filtered.length === 0) {
         return;
       }
-      printResults(filtered, outputFormat, runtime.jq);
+      printResults2(filtered, outputFormat, runtime.jq);
       lastTimestamp = filtered[0].dt;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -5970,7 +5860,7 @@ async function runMultiSource(api, baseOptions, runtime, sources) {
     perSourceLatest.set(source, dt);
   }
   if (initialCombined.length > 0) {
-    printResults(initialCombined, outputFormat, runtime.jq);
+    printResults2(initialCombined, outputFormat, runtime.jq);
   }
   if (!runtime.follow) {
     return;
@@ -5989,7 +5879,7 @@ Following logs... (Press Ctrl+C to stop)`));
           return !previous || entry.dt > previous;
         });
         if (newEntries.length > 0) {
-          printResults(newEntries, outputFormat, runtime.jq);
+          printResults2(newEntries, outputFormat, runtime.jq);
         }
       }
       for (const [source, dt] of followLatest) {
@@ -6040,7 +5930,7 @@ function resolveInterval(value) {
   }
   return 2000;
 }
-function printResults(entries, format, jqFilter) {
+function printResults2(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
   if (!jqFilter) {
     console.log(payload);
@@ -6154,7 +6044,7 @@ async function runSingleSource2(api, options, runtime) {
   let lastTimestamp = null;
   const results = await api.execute(options);
   if (results.length > 0) {
-    printResults2(results, outputFormat, runtime.jq);
+    printResults3(results, outputFormat, runtime.jq);
     lastTimestamp = results[0].dt;
   }
   if (!runtime.follow) {
@@ -6181,7 +6071,7 @@ Following logs... (Press Ctrl+C to stop)`));
       if (filtered.length === 0) {
         return;
       }
-      printResults2(filtered, outputFormat, runtime.jq);
+      printResults3(filtered, outputFormat, runtime.jq);
       lastTimestamp = filtered[0].dt;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -6230,7 +6120,7 @@ async function runMultiSource2(api, baseOptions, runtime, sources) {
     perSourceLatest.set(source, dt);
   }
   if (initialCombined.length > 0) {
-    printResults2(initialCombined, outputFormat, runtime.jq);
+    printResults3(initialCombined, outputFormat, runtime.jq);
   }
   if (!runtime.follow) {
     return;
@@ -6249,7 +6139,7 @@ Following logs... (Press Ctrl+C to stop)`));
           return !previous || entry.dt > previous;
         });
         if (newEntries.length > 0) {
-          printResults2(newEntries, outputFormat, runtime.jq);
+          printResults3(newEntries, outputFormat, runtime.jq);
         }
       }
       for (const [source, dt] of followLatest) {
@@ -6300,7 +6190,7 @@ function resolveInterval2(value) {
   }
   return 2000;
 }
-function printResults2(entries, format, jqFilter) {
+function printResults3(entries, format, jqFilter) {
   const payload = formatOutput(entries, format);
   if (!jqFilter) {
     console.log(payload);
