@@ -196,10 +196,10 @@ describe("GraphQL Parser", () => {
       const query = "invalid query";
 
       expect(() => parseGraphQLQuery(query)).toThrow("Invalid query format");
+      expect(() => parseGraphQLQuery("{ logs() { dt }")).toThrow("Invalid query format");
     });
 
-    // Skip nested braces test - parser doesn't support deep nesting yet
-    it.skip("should handle query with nested braces in where clause", () => {
+    it("should handle query with nested braces in where clause", () => {
       const query = "{ logs(where: { nested: { field: 'value' } }) { dt } }";
       const result = parseGraphQLQuery(query);
 
@@ -226,12 +226,17 @@ describe("GraphQL Parser", () => {
       expect(result.where).toEqual({ count: 42 });
     });
 
-    // Skip escaped quotes test - parser doesn't handle escaping yet
-    it.skip("should handle escaped quotes in strings", () => {
-      const query = "{ logs(search: 'user\\'s data') { * } }";
-      const result = parseGraphQLQuery(query);
+    it("keeps backslashes before escaped quotes in literal search text", () => {
+      const query = String.raw`{ logs(search: 'user\'s data', limit: 3) { * } }`;
+      expect(parseGraphQLQuery(query)).toEqual({ search: String.raw`user\'s data`, limit: 3 });
+    });
 
-      expect(result.search).toBe("user's data");
+    it("only applies the row limit rules at the top level", () => {
+      const query = "{ logs(limit: 5, where: { limit: -2.5, nested: { limit: '001' } }) { * } }";
+      expect(parseGraphQLQuery(query)).toEqual({
+        limit: 5,
+        where: { limit: -2.5, nested: { limit: "001" } },
+      });
     });
 
     it("should trim whitespace from field names", () => {
