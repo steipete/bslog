@@ -4,8 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-- Reject blank sources and filters, incomplete conditions and invalid limits before running a broader log query or overwriting a saved source.
+## [1.7.3] - 2026-12-22
+
+**Highlights:** bslog no longer sends the Telemetry token with SQL requests when Query API credentials are incomplete. It also rejects blank sources and filters before they can broaden a query.
+
 - Reject a blank Query API host and require both Query API credentials before sending SQL. The Telemetry token stays with the Telemetry API.
+- Reject blank sources and filters, incomplete conditions and invalid limits before running a broader log query or overwriting a saved source.
 
 ## [1.7.2] - 2026-12-21
 
