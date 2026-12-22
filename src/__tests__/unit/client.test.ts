@@ -8,20 +8,23 @@ describe("Better Stack client", () => {
   afterEach(() => mock.restore());
 
   it("points to supported settings when credentials are missing", async () => {
-    spyOn(globalThis, "fetch").mockResolvedValue(new Response("Denied", { status: 403 }));
+    const request = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("Denied", { status: 403 }),
+    );
     const query = new BetterStackClient().query("SELECT 1");
     await expect(query).rejects.toThrow("BETTERSTACK_QUERY_USERNAME");
     await expect(query).rejects.toThrow("BETTERSTACK_QUERY_PASSWORD");
     await expect(query).rejects.not.toThrow("--username");
+    await expect(new BetterStackClient().query("SELECT 1", "test", "")).rejects.toThrow(
+      "BETTERSTACK_QUERY_PASSWORD",
+    );
+    expect(request).not.toHaveBeenCalled();
   });
 
-  it("reports which variables are missing on a malformed token", async () => {
-    delete process.env.BETTERSTACK_QUERY_USERNAME;
-    delete process.env.BETTERSTACK_QUERY_PASSWORD;
+  it("reports a malformed Query API token without printing credentials", async () => {
     spyOn(globalThis, "fetch").mockResolvedValue(new Response("Malformed token", { status: 400 }));
-    const query = new BetterStackClient().query("SELECT 1");
-    await expect(query).rejects.toThrow("BETTERSTACK_API_TOKEN: ✓ Set");
-    await expect(query).rejects.toThrow("BETTERSTACK_QUERY_USERNAME: ✗ Not set");
+    const query = new BetterStackClient().query("SELECT 1", "test", "test");
+    await expect(query).rejects.toThrow("Malformed token");
     await expect(query).rejects.toThrow("Connect remotely");
   });
 
@@ -75,8 +78,10 @@ describe("Better Stack client", () => {
   it("uses the regional override ahead of the saved endpoint and default", () => {
     const config = { queryBaseUrl: "https://us-east-1-connect.betterstackdata.com" };
     expect(resolveQueryBaseUrl(config)).toBe("https://query.invalid");
-    process.env.BSLOG_QUERY_HOST = "";
-    expect(resolveQueryBaseUrl(config)).toBe(config.queryBaseUrl);
+    for (const value of ["", " "]) {
+      process.env.BSLOG_QUERY_HOST = value;
+      expect(() => resolveQueryBaseUrl(config)).toThrow("BSLOG_QUERY_HOST");
+    }
     delete process.env.BSLOG_QUERY_HOST;
     expect(resolveQueryBaseUrl(config)).toBe(config.queryBaseUrl);
     expect(resolveQueryBaseUrl({})).toBe("https://eu-nbg-2-connect.betterstackdata.com");

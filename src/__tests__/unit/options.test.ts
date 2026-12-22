@@ -106,3 +106,22 @@ describe("CLI option helpers", () => {
     });
   });
 });
+
+it("rejects missing and blank shared filters instead of using a default", () => {
+  for (const flag of [
+    "--limit",
+    "--sources",
+    "--fields",
+    "--since",
+    "--until",
+    "--where",
+    "--jq",
+  ]) {
+    for (const values of [[], [""], ["  "], ["--hot-only"]]) {
+      const command = logCommand(new Command("tail"))
+        .exitOverride()
+        .configureOutput({ writeErr: () => {} });
+      expect(() => command.parse([flag, ...values], { from: "user" })).toThrow(flag);
+    }
+  }
+});

@@ -6,7 +6,10 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 
 // Query credentials only work on the cluster that issued them.
 export function resolveQueryBaseUrl(config: Pick<Config, "queryBaseUrl"> = loadConfig()): string {
-  return process.env.BSLOG_QUERY_HOST || config.queryBaseUrl || DEFAULT_QUERY_BASE_URL;
+  const override = process.env.BSLOG_QUERY_HOST;
+  if (override !== undefined && !override.trim())
+    throw new Error("BSLOG_QUERY_HOST must not be blank");
+  return override ?? (config.queryBaseUrl || DEFAULT_QUERY_BASE_URL);
 }
 
 export class BetterStackClient {
@@ -28,10 +31,13 @@ export class BetterStackClient {
     username?: string,
     password?: string,
   ): Promise<T[]> {
-    const authorization =
-      username && password
-        ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
-        : `Bearer ${this.token}`;
+    if (!username?.trim() || !password?.trim()) {
+      throw new Error(
+        "Set both BETTERSTACK_QUERY_USERNAME and BETTERSTACK_QUERY_PASSWORD. " +
+          "Get Query API credentials in Better Stack under Logs → Dashboards → Connect remotely.",
+      );
+    }
+    const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
     const response = await fetch(resolveQueryBaseUrl(), {
       method: "POST",
       headers: { "Content-Type": "text/plain", Authorization: authorization },
@@ -44,25 +50,7 @@ export class BetterStackClient {
 
       if (response.status === 400 && error.includes("Malformed token")) {
         throw new Error(
-          `Query API authentication failed: Malformed token\n\n` +
-            `This usually means your Query API credentials are not set.\n\n` +
-            `Current environment:\n` +
-            `  BETTERSTACK_API_TOKEN: ${process.env.BETTERSTACK_API_TOKEN ? "✓ Set" : "✗ Not set"}\n` +
-            `  BETTERSTACK_QUERY_USERNAME: ${process.env.BETTERSTACK_QUERY_USERNAME ? "✓ Set" : "✗ Not set"}\n` +
-            `  BETTERSTACK_QUERY_PASSWORD: ${process.env.BETTERSTACK_QUERY_PASSWORD ? "✓ Set" : "✗ Not set"}\n\n` +
-            `To fix this:\n` +
-            `1. Add these to your ~/.zshrc or ~/.bashrc:\n` +
-            `   export BETTERSTACK_QUERY_USERNAME="your_username"\n` +
-            `   export BETTERSTACK_QUERY_PASSWORD="your_password"\n\n` +
-            `2. Reload your shell:\n` +
-            `   source ~/.zshrc\n\n` +
-            `3. Or set them for this session:\n` +
-            `   export BETTERSTACK_QUERY_USERNAME="your_username"\n` +
-            `   export BETTERSTACK_QUERY_PASSWORD="your_password"\n\n` +
-            `To get Query API credentials:\n` +
-            `1. Go to Better Stack > Logs > Dashboards\n` +
-            `2. Click "Connect remotely"\n` +
-            `3. Create credentials and save them`,
+          "Query API authentication failed: Malformed token. Check your Query API credentials in Better Stack under Logs → Dashboards → Connect remotely.",
         );
       }
 
@@ -71,19 +59,6 @@ export class BetterStackClient {
         response.status === 401 ||
         error.includes("Authentication failed")
       ) {
-        if (!username || !password) {
-          throw new Error(
-            `Query API authentication failed.\n\n` +
-              `The Query API requires separate credentials from your API token.\n` +
-              `To create credentials:\n` +
-              `1. Go to Better Stack > Logs > Dashboards\n` +
-              `2. Click "Connect remotely"\n` +
-              `3. Create credentials and save them\n\n` +
-              `Then set them as environment variables:\n` +
-              `export BETTERSTACK_QUERY_USERNAME="your_username"\n` +
-              `export BETTERSTACK_QUERY_PASSWORD="your_password"`,
-          );
-        }
         throw new Error(`Authentication failed. Please check your Query API credentials.`);
       }
 

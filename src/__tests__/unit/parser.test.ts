@@ -130,7 +130,7 @@ describe("GraphQL Parser", () => {
       expect(parseGraphQLQuery("{ logs(limit: '25') { * } }").limit).toBe(25);
     });
 
-    it("should ignore invalid top-level limit values", () => {
+    it("should reject invalid top-level limit values", () => {
       const queries = [
         "{ logs(limit: 0) { * } }",
         "{ logs(limit: -5) { * } }",
@@ -141,7 +141,7 @@ describe("GraphQL Parser", () => {
       ];
 
       for (const query of queries) {
-        expect(parseGraphQLQuery(query).limit).toBeUndefined();
+        expect(() => parseGraphQLQuery(query)).toThrow("limit");
       }
     });
 
@@ -257,4 +257,26 @@ describe("GraphQL Parser", () => {
       expect(result2.level).toBe("error");
     });
   });
+});
+
+it("rejects missing and blank log arguments, including incomplete ranges and filters", () => {
+  for (const key of [
+    "source",
+    "since",
+    "until",
+    "level",
+    "subsystem",
+    "search",
+    "limit",
+    "where",
+    "between",
+  ]) {
+    for (const value of ["", "''", "'   '"]) {
+      expect(() => parseGraphQLQuery(`{ logs(${key}: ${value}) { dt } }`)).toThrow(key);
+    }
+  }
+  expect(() => parseGraphQLQuery("{ logs() {   } }")).toThrow("field");
+  for (const args of ["where: {}", "where: { user: }", "between: ['1h', '']", "between: ['1h']"]) {
+    expect(() => parseGraphQLQuery(`{ logs(${args}) { * } }`)).toThrow();
+  }
 });

@@ -40,7 +40,9 @@ Normal log commands query both Better Stack hot and archived storage, so they in
 
 `tail` additionally accepts `--level`, `--subsystem`, `--follow`, and `--interval`. `search` also accepts `--level`. The GraphQL-inspired `query` command accepts `-s, --source`, `-f, --format`, `--hot-only`, and `-v, --verbose`. For `sql`, `-f` selects the display format. For `tail`, `-f` means follow.
 
-Values passed through `--where` recognize booleans, numbers, `null`, quoted strings, and JSON object or array values. Repeat the option to combine equality predicates:
+Omit a source to use your saved default. Supplying a blank source, filter, field list, time bound or limit is an error. This also applies to the arguments inside `logs(...)`. Select at least one field or use `*`. A comma-separated list must contain a name at each position.
+
+Each `--where` filter needs a field and an equals sign. Use `--where label=` to match an empty string. Values passed through `--where` recognize booleans, numbers, `null`, quoted strings, and JSON object or array values. Repeat the option to combine equality predicates:
 
 ```sh
 bslog search "timeout" my-app-production --where service=api --where attempt=3 --since 1h
@@ -119,7 +121,7 @@ Configuration is stored at `~/.bslog/config.json`. Set a default row count with 
 
 Valid saved formats are `json`, `table`, `csv`, and `pretty`. Commands currently use their own output defaults unless `--format` is passed. Valid log levels are `all`, `debug`, `info`, `warning`, `error`, `fatal`, and `trace`; `warn` is normalized to `warning`.
 
-`BSLOG_CONFIG_DIR` overrides the directory containing `config.json`. Unset or empty values use `~/.bslog`. `BSLOG_QUERY_HOST` overrides the saved `queryBaseUrl`. Credentials are read from environment variables. The file stores up to 100 `query` and `sql` commands in the `queryHistory` string array. If the file is invalid, back it up and repair the JSON object or its history before saving settings.
+`BSLOG_CONFIG_DIR` overrides the directory containing `config.json`. Unset or empty values use `~/.bslog`. `BSLOG_QUERY_HOST` overrides the saved `queryBaseUrl`. An explicitly set `BSLOG_QUERY_HOST` cannot be blank. Credentials are read from environment variables. The file stores up to 100 `query` and `sql` commands in the `queryHistory` string array. If the file is invalid, back it up and repair the JSON object or its history before saving settings.
 
 ## Built-in source aliases
 
