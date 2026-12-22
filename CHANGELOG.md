@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Reject blank sources and filters, incomplete conditions and invalid limits before running a broader log query or overwriting a saved source.
+- Reject a blank Query API host and require both Query API credentials before sending SQL. The Telemetry token stays with the Telemetry API.
+
 ## [1.7.2] - 2026-12-21
 
 **Highlights:** Log commands now respect your saved query limit, and read-only queries can run without overwriting damaged configuration files.

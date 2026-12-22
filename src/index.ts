@@ -8,7 +8,7 @@ import { runQuery, runSql } from "./commands/query";
 import { getSource, listSources } from "./commands/sources";
 import { tailLogs } from "./commands/tail";
 import { traceRequest } from "./commands/trace";
-import { logCommand, logOptions } from "./utils/options";
+import { filterValue, logCommand, logOptions, nonBlank } from "./utils/options";
 
 // Load local defaults without overriding values already set in the shell.
 try {
@@ -21,7 +21,7 @@ try {
       const [key, ...valueParts] = line.split("=");
       if (key && valueParts.length > 0) {
         const value = valueParts.join("=").trim();
-        if (!process.env[key.trim()]) {
+        if (process.env[key.trim()] === undefined) {
           process.env[key.trim()] = value.replace(/^["']|["']$/g, "");
         }
       }
@@ -40,8 +40,8 @@ program
 
 program
   .command("query")
-  .argument("<query>", "GraphQL-like query string")
-  .option("-s, --source <name>", "Source name")
+  .argument("<query>", "GraphQL-like query string", nonBlank)
+  .option("-s, --source <name>", "Source name", filterValue)
   .option("-f, --format <type>", "Output format (json|table|csv|pretty)", "pretty")
   .option("--hot-only", "Query hot storage only (faster, excludes archived logs)")
   .option("-v, --verbose", "Show SQL query and debug information")
@@ -50,7 +50,7 @@ program
 
 program
   .command("sql")
-  .argument("<sql>", "Raw ClickHouse SQL query")
+  .argument("<sql>", "Raw ClickHouse SQL query", nonBlank)
   .option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json")
   .option("-v, --verbose", "Show SQL query and debug information")
   .description("Execute raw ClickHouse SQL query")
@@ -60,10 +60,10 @@ logCommand(program.command("tail"))
   .description(
     "Tail logs (similar to tail -f)\nExamples:\n  bslog tail                    # use default source\n  bslog tail sweetistics-dev    # use specific source\n  bslog tail prod -n 50         # tail production logs",
   )
-  .option("-l, --level <level>", "Filter by log level")
-  .option("--subsystem <name>", "Filter by subsystem")
+  .option("-l, --level <level>", "Filter by log level", filterValue)
+  .option("--subsystem <name>", "Filter by subsystem", filterValue)
   .option("-f, --follow", "Follow log output")
-  .option("--interval <ms>", "Polling interval in milliseconds", "2000")
+  .option("--interval <ms>", "Polling interval in milliseconds", filterValue, "2000")
   .action(function (source?: string) {
     return tailLogs(logOptions(this, source));
   });
@@ -82,16 +82,22 @@ logCommand(program.command("warnings"))
     return tailLogs({ ...logOptions(this, source), level: "warning" });
   });
 
-logCommand(program.command("search").argument("<pattern>", "Substring or expression to search for"))
+logCommand(
+  program
+    .command("search")
+    .argument("<pattern>", "Substring or expression to search for", nonBlank),
+)
   .description(
     'Search logs for a pattern\nExamples:\n  bslog search "error"                    # search in default source\n  bslog search "error" sweetistics-dev    # search in dev\n  bslog search "timeout" prod --since 1h  # search recent prod logs',
   )
-  .option("-l, --level <level>", "Filter by log level")
+  .option("-l, --level <level>", "Filter by log level", filterValue)
   .action(function (search: string, source?: string) {
     return tailLogs({ ...logOptions(this, source), search });
   });
 
-logCommand(program.command("trace").argument("<requestId>", "Request identifier to trace"))
+logCommand(
+  program.command("trace").argument("<requestId>", "Request identifier to trace", nonBlank),
+)
   .description("Fetch all logs sharing a requestId across one or more sources")
   .action(function (requestId: string, source?: string) {
     return traceRequest(requestId, logOptions(this, source));
@@ -107,7 +113,7 @@ sources
 
 sources
   .command("get")
-  .argument("<name>", "Source name")
+  .argument("<name>", "Source name", nonBlank)
   .option("-f, --format <type>", "Output format (json|pretty)", "pretty")
   .description("Get details about a specific source")
   .action(getSource);
@@ -116,8 +122,8 @@ const config = program.command("config").description("Manage configuration");
 
 config
   .command("set")
-  .argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)")
-  .argument("<value>", "Configuration value")
+  .argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)", nonBlank)
+  .argument("<value>", "Configuration value", nonBlank)
   .description("Set a configuration value")
   .action(setConfig);
 
@@ -129,7 +135,7 @@ config
 
 config
   .command("source")
-  .argument("<name>", "Source name")
+  .argument("<name>", "Source name", nonBlank)
   .description("Set default source (shorthand for config set source)")
   .action((name) => {
     setConfig("source", name);

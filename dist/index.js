@@ -4378,8 +4378,8 @@ var package_default = {
   devDependencies: {
     "@types/bun": "^1.5.0",
     "@types/node": "^26.6.12",
-    oxfmt: "^0.83.0",
-    oxlint: "^1.98.0",
+    oxfmt: "^0.84.0",
+    oxlint: "^1.99.0",
     typescript: "^7.1.2"
   },
   engines: {
@@ -4832,7 +4832,10 @@ function toClickHouseDateTime(date) {
 var TELEMETRY_BASE_URL = "https://telemetry.betterstack.com/api/v1";
 var DEFAULT_TIMEOUT_MS = 30000;
 function resolveQueryBaseUrl(config = loadConfig()) {
-  return process.env.BSLOG_QUERY_HOST || config.queryBaseUrl || DEFAULT_QUERY_BASE_URL;
+  const override = process.env.BSLOG_QUERY_HOST;
+  if (override !== undefined && !override.trim())
+    throw new Error("BSLOG_QUERY_HOST must not be blank");
+  return override ?? (config.queryBaseUrl || DEFAULT_QUERY_BASE_URL);
 }
 
 class BetterStackClient {
@@ -4848,7 +4851,10 @@ class BetterStackClient {
     return response.json();
   }
   async query(sql, username, password) {
-    const authorization = username && password ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` : `Bearer ${this.token}`;
+    if (!username?.trim() || !password?.trim()) {
+      throw new Error("Set both BETTERSTACK_QUERY_USERNAME and BETTERSTACK_QUERY_PASSWORD. " + "Get Query API credentials in Better Stack under Logs → Dashboards → Connect remotely.");
+    }
+    const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
     const response = await fetch(resolveQueryBaseUrl(), {
       method: "POST",
       headers: { "Content-Type": "text/plain", Authorization: authorization },
@@ -4858,46 +4864,9 @@ class BetterStackClient {
     if (!response.ok) {
       const error = await response.text();
       if (response.status === 400 && error.includes("Malformed token")) {
-        throw new Error(`Query API authentication failed: Malformed token
-
-` + `This usually means your Query API credentials are not set.
-
-` + `Current environment:
-` + `  BETTERSTACK_API_TOKEN: ${process.env.BETTERSTACK_API_TOKEN ? "✓ Set" : "✗ Not set"}
-` + `  BETTERSTACK_QUERY_USERNAME: ${process.env.BETTERSTACK_QUERY_USERNAME ? "✓ Set" : "✗ Not set"}
-` + `  BETTERSTACK_QUERY_PASSWORD: ${process.env.BETTERSTACK_QUERY_PASSWORD ? "✓ Set" : "✗ Not set"}
-
-` + `To fix this:
-` + `1. Add these to your ~/.zshrc or ~/.bashrc:
-` + `   export BETTERSTACK_QUERY_USERNAME="your_username"
-` + `   export BETTERSTACK_QUERY_PASSWORD="your_password"
-
-` + `2. Reload your shell:
-` + `   source ~/.zshrc
-
-` + `3. Or set them for this session:
-` + `   export BETTERSTACK_QUERY_USERNAME="your_username"
-` + `   export BETTERSTACK_QUERY_PASSWORD="your_password"
-
-` + `To get Query API credentials:
-` + `1. Go to Better Stack > Logs > Dashboards
-` + `2. Click "Connect remotely"
-` + `3. Create credentials and save them`);
+        throw new Error("Query API authentication failed: Malformed token. Check your Query API credentials in Better Stack under Logs → Dashboards → Connect remotely.");
       }
       if (response.status === 403 || response.status === 401 || error.includes("Authentication failed")) {
-        if (!username || !password) {
-          throw new Error(`Query API authentication failed.
-
-` + `The Query API requires separate credentials from your API token.
-` + `To create credentials:
-` + `1. Go to Better Stack > Logs > Dashboards
-` + `2. Click "Connect remotely"
-` + `3. Create credentials and save them
-
-` + `Then set them as environment variables:
-` + `export BETTERSTACK_QUERY_USERNAME="your_username"
-` + `export BETTERSTACK_QUERY_PASSWORD="your_password"`);
-        }
         throw new Error(`Authentication failed. Please check your Query API credentials.`);
       }
       throw new Error(`Query failed: ${response.status} - ${error}`);
@@ -5198,30 +5167,46 @@ function parseGraphQLQuery(query) {
   if (typeof args.limit === "number")
     options.limit = args.limit;
   for (const key of ["level", "subsystem", "since", "until", "search", "source"]) {
-    if (typeof args[key] === "string")
-      options[key] = args[key];
+    const value = args[key];
+    if (value === undefined)
+      continue;
+    if (typeof value !== "string" || !value.trim())
+      throw new Error(`Expected a non-blank ${key} string`);
+    options[key] = value;
   }
-  if (Array.isArray(args.between) && args.between.length === 2) {
-    const [since, until] = args.between;
-    if (typeof since === "string" && typeof until === "string") {
-      options.since = since;
-      options.until = until;
+  if (args.between !== undefined) {
+    const range = args.between;
+    if (!Array.isArray(range) || range.length !== 2 || !range.every((item) => typeof item === "string" && item.trim())) {
+      throw new Error("Expected two non-blank timestamps for between");
     }
+    [options.since, options.until] = range;
   }
-  if (isRecord(args.where))
+  if (args.where !== undefined) {
+    if (!isRecord(args.where) || !Object.keys(args.where).length)
+      throw new Error("Expected a non-empty where object");
     options.where = args.where;
+  }
   const fields = selection.split(",").map((field) => field.trim()).filter(Boolean);
-  if (fields.length && fields[0] !== "*")
+  if (!fields.length)
+    throw new Error("Select at least one field or *");
+  if (fields[0] !== "*")
     options.fields = fields;
   return options;
 }
 function parsePairs(input, topLevel = false) {
-  const result = {};
+  const result = Object.create(null);
   for (const pair of splitTopLevel(input, ",")) {
     const [key, value] = splitTopLevel(pair, ":", 2).map((part) => part.trim());
     if (!key || !value)
-      continue;
-    result[key] = topLevel && key === "limit" ? normalizeLimitValue(parseQuotedString(value) ?? value) : parseValue(value);
+      throw new Error(`Missing value for ${key || "filter"}`);
+    if (topLevel && key === "limit") {
+      const limit = normalizeLimitValue(parseQuotedString(value) ?? value);
+      if (limit === undefined)
+        throw new Error(`Invalid limit, expected an integer from 1 to ${MAX_QUERY_LIMIT}`);
+      result[key] = limit;
+    } else {
+      result[key] = parseValue(value);
+    }
   }
   return result;
 }
@@ -5507,6 +5492,9 @@ function formatBytes(bytes) {
 // src/commands/tail.ts
 import * as childProcess2 from "node:child_process";
 
+// node_modules/commander/index.js
+var program2 = new Command;
+
 // src/utils/options.ts
 function splitNames(input) {
   if (!input)
@@ -5779,15 +5767,47 @@ function traceRequest(requestId, options) {
 }
 
 // src/utils/options.ts
+function nonBlank(value) {
+  if (!value.trim())
+    throw new InvalidArgumentError("Expected a non-blank value.");
+  return value;
+}
+function filterValue(value) {
+  if (value.startsWith("--") || /^-[a-z]$/i.test(value)) {
+    throw new InvalidArgumentError("Expected a value before the next option.");
+  }
+  return nonBlank(value);
+}
+function nameList(value) {
+  filterValue(value);
+  if (value.split(",").some((name) => !name.trim())) {
+    throw new InvalidArgumentError("Expected non-blank comma-separated names.");
+  }
+  return value;
+}
+function parseLimit(value) {
+  const limit = normalizeLimitValue(value);
+  if (limit === undefined) {
+    throw new InvalidArgumentError(`Expected an integer from 1 to ${MAX_QUERY_LIMIT}.`);
+  }
+  return limit;
+}
 function logCommand(command) {
-  return command.argument("[source]", "Source name or alias").option("-n, --limit <number>", "Number of logs to fetch", String(DEFAULT_QUERY_LIMIT)).option("--since <time>", "Time lower bound (e.g., 1h, 2d, 2024-01-01)").option("--until <time>", "Time upper bound (e.g., 2024-01-01T12:00)").option("--format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--fields <names>", "Comma-separated list of fields to select (e.g., dt,message,level)").option("--sources <names>", "Comma-separated list of sources to merge").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("--where <filter...>", "Filter JSON fields (field=value). Repeat to add multiple filters", (value, previous) => [...previous, value], []).option("--jq <filter>", "Pipe JSON output through jq (requires jq in PATH)").option("-v, --verbose", "Show SQL query and debug information");
+  return command.argument("[source]", "Source name or alias", nonBlank).option("-n, --limit <number>", "Number of logs to fetch", parseLimit, DEFAULT_QUERY_LIMIT).option("--since <time>", "Time lower bound (e.g., 1h, 2d, 2024-01-01)", filterValue).option("--until <time>", "Time upper bound (e.g., 2024-01-01T12:00)", filterValue).option("--format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--fields <names>", "Comma-separated list of fields to select (e.g., dt,message,level)", nameList).option("--sources <names>", "Comma-separated list of sources to merge", nameList).option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("--where <filter...>", "Filter JSON fields (field=value). Repeat to add multiple filters", (value, previous) => {
+    filterValue(value);
+    const equals = value.indexOf("=");
+    if (equals < 1 || !value.slice(0, equals).trim()) {
+      throw new InvalidArgumentError("Expected a field=value filter.");
+    }
+    return [...previous, value];
+  }, []).option("--jq <filter>", "Pipe JSON output through jq (requires jq in PATH)", filterValue).option("-v, --verbose", "Show SQL query and debug information");
 }
 function logOptions(command, source) {
   const { limit, sources, where, jq, ...flags } = command.opts();
   return {
     ...flags,
     source,
-    limit: command.getOptionValueSource("limit") === "default" ? undefined : normalizeLimitValue(limit),
+    limit: command.getOptionValueSource("limit") === "default" ? undefined : limit,
     sources: splitNames2(sources),
     where: parseWhereOption(where),
     jq: jq?.trim() || undefined
@@ -5801,7 +5821,7 @@ function splitNames2(input) {
   return names.length ? [...new Set(names)] : undefined;
 }
 function parseWhereOption(input) {
-  const where = {};
+  const where = Object.create(null);
   for (const raw of input) {
     const equals = raw.indexOf("=");
     if (equals < 1)
@@ -5848,54 +5868,54 @@ try {
       const [key, ...valueParts] = line.split("=");
       if (key && valueParts.length > 0) {
         const value = valueParts.join("=").trim();
-        if (!process.env[key.trim()]) {
+        if (process.env[key.trim()] === undefined) {
           process.env[key.trim()] = value.replace(/^["']|["']$/g, "");
         }
       }
     });
   }
 } catch {}
-var program2 = new Command;
-program2.name("bslog").description("Better Stack log query CLI with GraphQL-inspired syntax").version(package_default.version);
-program2.command("query").argument("<query>", "GraphQL-like query string").option("-s, --source <name>", "Source name").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("-v, --verbose", "Show SQL query and debug information").description("Query logs using GraphQL-like syntax").action(runQuery);
-program2.command("sql").argument("<sql>", "Raw ClickHouse SQL query").option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json").option("-v, --verbose", "Show SQL query and debug information").description("Execute raw ClickHouse SQL query").action(runSql);
-logCommand(program2.command("tail")).description(`Tail logs (similar to tail -f)
+var program3 = new Command;
+program3.name("bslog").description("Better Stack log query CLI with GraphQL-inspired syntax").version(package_default.version);
+program3.command("query").argument("<query>", "GraphQL-like query string", nonBlank).option("-s, --source <name>", "Source name", filterValue).option("-f, --format <type>", "Output format (json|table|csv|pretty)", "pretty").option("--hot-only", "Query hot storage only (faster, excludes archived logs)").option("-v, --verbose", "Show SQL query and debug information").description("Query logs using GraphQL-like syntax").action(runQuery);
+program3.command("sql").argument("<sql>", "Raw ClickHouse SQL query", nonBlank).option("-f, --format <type>", "Output format (json|table|csv|pretty)", "json").option("-v, --verbose", "Show SQL query and debug information").description("Execute raw ClickHouse SQL query").action(runSql);
+logCommand(program3.command("tail")).description(`Tail logs (similar to tail -f)
 Examples:
   bslog tail                    # use default source
   bslog tail sweetistics-dev    # use specific source
-  bslog tail prod -n 50         # tail production logs`).option("-l, --level <level>", "Filter by log level").option("--subsystem <name>", "Filter by subsystem").option("-f, --follow", "Follow log output").option("--interval <ms>", "Polling interval in milliseconds", "2000").action(function(source) {
+  bslog tail prod -n 50         # tail production logs`).option("-l, --level <level>", "Filter by log level", filterValue).option("--subsystem <name>", "Filter by subsystem", filterValue).option("-f, --follow", "Follow log output").option("--interval <ms>", "Polling interval in milliseconds", filterValue, "2000").action(function(source) {
   return tailLogs(logOptions(this, source));
 });
-logCommand(program2.command("errors")).description(`Show only error logs
+logCommand(program3.command("errors")).description(`Show only error logs
 Examples:
   bslog errors                  # use default source
   bslog errors sweetistics-dev  # errors from dev
   bslog errors prod --since 1h  # recent prod errors`).action(function(source) {
   return tailLogs({ ...logOptions(this, source), level: "error" });
 });
-logCommand(program2.command("warnings")).description("Show only warning logs").action(function(source) {
+logCommand(program3.command("warnings")).description("Show only warning logs").action(function(source) {
   return tailLogs({ ...logOptions(this, source), level: "warning" });
 });
-logCommand(program2.command("search").argument("<pattern>", "Substring or expression to search for")).description(`Search logs for a pattern
+logCommand(program3.command("search").argument("<pattern>", "Substring or expression to search for", nonBlank)).description(`Search logs for a pattern
 Examples:
   bslog search "error"                    # search in default source
   bslog search "error" sweetistics-dev    # search in dev
-  bslog search "timeout" prod --since 1h  # search recent prod logs`).option("-l, --level <level>", "Filter by log level").action(function(search, source) {
+  bslog search "timeout" prod --since 1h  # search recent prod logs`).option("-l, --level <level>", "Filter by log level", filterValue).action(function(search, source) {
   return tailLogs({ ...logOptions(this, source), search });
 });
-logCommand(program2.command("trace").argument("<requestId>", "Request identifier to trace")).description("Fetch all logs sharing a requestId across one or more sources").action(function(requestId, source) {
+logCommand(program3.command("trace").argument("<requestId>", "Request identifier to trace", nonBlank)).description("Fetch all logs sharing a requestId across one or more sources").action(function(requestId, source) {
   return traceRequest(requestId, logOptions(this, source));
 });
-var sources = program2.command("sources").description("Manage log sources");
+var sources = program3.command("sources").description("Manage log sources");
 sources.command("list").option("-f, --format <type>", "Output format (json|table|pretty)", "pretty").description("List all available sources").action(listSources);
-sources.command("get").argument("<name>", "Source name").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Get details about a specific source").action(getSource);
-var config = program2.command("config").description("Manage configuration");
-config.command("set").argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)").argument("<value>", "Configuration value").description("Set a configuration value").action(setConfig);
+sources.command("get").argument("<name>", "Source name", nonBlank).option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Get details about a specific source").action(getSource);
+var config = program3.command("config").description("Manage configuration");
+config.command("set").argument("<key>", "Configuration key (source|limit|format|logLevel|queryBaseUrl)", nonBlank).argument("<value>", "Configuration value", nonBlank).description("Set a configuration value").action(setConfig);
 config.command("show").option("-f, --format <type>", "Output format (json|pretty)", "pretty").description("Show current configuration").action(showConfig);
-config.command("source").argument("<name>", "Source name").description("Set default source (shorthand for config set source)").action((name) => {
+config.command("source").argument("<name>", "Source name", nonBlank).description("Set default source (shorthand for config set source)").action((name) => {
   setConfig("source", name);
 });
-program2.on("--help", () => {
+program3.on("--help", () => {
   console.log("");
   console.log(source_default.bold("Examples:"));
   console.log("");
@@ -5928,7 +5948,7 @@ program2.on("--help", () => {
   console.log("  Add to ~/.zshrc (or ~/.bashrc) then reload with:");
   console.log(source_default.dim("  $ source ~/.zshrc"));
 });
-await program2.parseAsync();
-if (program2.args.length === 0) {
-  program2.help();
+await program3.parseAsync();
+if (program3.args.length === 0) {
+  program3.help();
 }

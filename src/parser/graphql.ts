@@ -1,5 +1,5 @@
 import type { QueryOptions } from "../types";
-import { normalizeLimitValue } from "../utils/limits";
+import { MAX_QUERY_LIMIT, normalizeLimitValue } from "../utils/limits";
 
 const NUMERIC_LITERAL_PATTERN = /^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
@@ -14,35 +14,52 @@ export function parseGraphQLQuery(query: string): QueryOptions {
   const options: QueryOptions = {};
   if (typeof args.limit === "number") options.limit = args.limit;
   for (const key of ["level", "subsystem", "since", "until", "search", "source"] as const) {
-    if (typeof args[key] === "string") options[key] = args[key];
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string" || !value.trim())
+      throw new Error(`Expected a non-blank ${key} string`);
+    options[key] = value;
   }
-  if (Array.isArray(args.between) && args.between.length === 2) {
-    const [since, until] = args.between;
-    if (typeof since === "string" && typeof until === "string") {
-      options.since = since;
-      options.until = until;
+  if (args.between !== undefined) {
+    const range = args.between;
+    if (
+      !Array.isArray(range) ||
+      range.length !== 2 ||
+      !range.every((item) => typeof item === "string" && item.trim())
+    ) {
+      throw new Error("Expected two non-blank timestamps for between");
     }
+    [options.since, options.until] = range;
   }
-  if (isRecord(args.where)) options.where = args.where;
+  if (args.where !== undefined) {
+    if (!isRecord(args.where) || !Object.keys(args.where).length)
+      throw new Error("Expected a non-empty where object");
+    options.where = args.where;
+  }
 
   const fields = selection
     .split(",")
     .map((field) => field.trim())
     .filter(Boolean);
-  if (fields.length && fields[0] !== "*") options.fields = fields;
+  if (!fields.length) throw new Error("Select at least one field or *");
+  if (fields[0] !== "*") options.fields = fields;
   return options;
 }
 
 function parsePairs(input: string, topLevel = false): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
+  const result: Record<string, unknown> = Object.create(null);
   for (const pair of splitTopLevel(input, ",")) {
     const [key, value] = splitTopLevel(pair, ":", 2).map((part) => part.trim());
-    if (!key || !value) continue;
+    if (!key || !value) throw new Error(`Missing value for ${key || "filter"}`);
     // A nested field named limit is data, not a SQL row count.
-    result[key] =
-      topLevel && key === "limit"
-        ? normalizeLimitValue(parseQuotedString(value) ?? value)
-        : parseValue(value);
+    if (topLevel && key === "limit") {
+      const limit = normalizeLimitValue(parseQuotedString(value) ?? value);
+      if (limit === undefined)
+        throw new Error(`Invalid limit, expected an integer from 1 to ${MAX_QUERY_LIMIT}`);
+      result[key] = limit;
+    } else {
+      result[key] = parseValue(value);
+    }
   }
   return result;
 }

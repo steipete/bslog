@@ -391,16 +391,7 @@ describe("Query Builder Integration", () => {
       ];
 
       for (const query of invalidQueries) {
-        const sql = await queryAPI.buildQuery({
-          source: "test-source",
-          ...parseGraphQLQuery(query),
-        });
-
-        expect(sql).toContain("LIMIT 100");
-        expect(sql).not.toContain("LIMIT -5");
-        expect(sql).not.toContain("LIMIT 1.5");
-        expect(sql).not.toContain("LIMIT 1000");
-        expect(sql).not.toContain("LIMIT 10001");
+        expect(() => parseGraphQLQuery(query)).toThrow("limit");
       }
     });
 
