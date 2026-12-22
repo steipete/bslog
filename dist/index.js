@@ -4320,7 +4320,7 @@ var program = new Command;
 // package.json
 var package_default = {
   name: "@steipete/bslog",
-  version: "1.7.2",
+  version: "1.7.3",
   description: "Better Stack log query CLI with GraphQL-inspired syntax",
   keywords: [
     "betterstack",
